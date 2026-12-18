@@ -1,0 +1,7 @@
+{"case_id":"invite","confirmed":["REQ-012","REQ-015"],"needs_review":["REQ-018"]}
+{"case_id":"renew","confirmed":["REQ-015"],"needs_review":[]}
+{"case_id":"boundary","confirmed":["TEST-022"],"needs_review":[]}
+{"case_id":"revision","confirmed":["REQ-032","REQ-034"],"needs_review":[]}
+{"case_id":"uncertain","confirmed":["REQ-045"],"needs_review":[]}
+{"case_id":"public","confirmed":["DOC-059"],"needs_review":["DOC-061"]}
+{"case_id":"owner","confirmed":["DOC-059"],"needs_review":[]}

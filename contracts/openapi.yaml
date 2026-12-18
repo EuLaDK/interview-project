@@ -1,0 +1,428 @@
+openapi: 3.1.0
+info:
+  title: 循迹 TracePlan · 需求与影响分析 API
+  version: 0.1.0
+  description: |
+    供 Web 调用的 Go 接口草案。路径、字段、限长和状态码为实现建议。示例均为合成数据。
+    第一周只练草稿读写，可在回环地址注入固定测试身份。多人环境必须验证用户身份。
+    Go 按当前用户、项目所属工作空间、项目角色和资源权限逐层授权。
+    路径中各级资源必须属于同一项目。不可见或不存在都返回 404，资源可见但操作未获许可返回 403。
+    三月演示从预置的正式需求 REQ-008 v3 开始。AI 仅提议，Go 执行已批准的操作组。
+servers:
+  - url: /api/v1
+tags:
+  - name: 第一周
+    description: 创建草稿，在两个标签页修改同一版本，后提交的一方保留输入并处理 409。
+  - name: 三月演示
+    description: 发起分析、读取报告、回答疑点、预览新版本、按依赖组审批并执行。
+security:
+  - userToken: []
+paths:
+  /projects/{projectId}/requirements:
+    parameters:
+      - $ref: '#/components/parameters/ProjectId'
+    post:
+      tags: [第一周]
+      operationId: createDraft
+      summary: 创建需求草稿
+      description: Go 生成项目内唯一编号，初始版本为 1，状态为 DRAFT。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [title, description]
+              properties:
+                title: { $ref: '#/components/schemas/Title' }
+                description: { $ref: '#/components/schemas/Text' }
+                acceptanceCriteria: { $ref: '#/components/schemas/Criteria' }
+            example: {title: 邀请链接, description: 邀请链接有效期为 7 天。}
+      responses:
+        '201': { $ref: '#/components/responses/Requirement' }
+        '400': { $ref: '#/components/responses/Invalid' }
+        '401': { $ref: '#/components/responses/Unauthenticated' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/Hidden' }
+
+  /projects/{projectId}/requirements/{requirementId}:
+    parameters:
+      - $ref: '#/components/parameters/ProjectId'
+      - $ref: '#/components/parameters/RequirementId'
+    get:
+      tags: [第一周]
+      operationId: getRequirement
+      summary: 读取当前可见的需求版本
+      description: 正式需求在审批执行前始终返回已发布版本。草稿仅对获授权的调用者可见。
+      responses:
+        '200': { $ref: '#/components/responses/Requirement' }
+        '401': { $ref: '#/components/responses/Unauthenticated' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/Hidden' }
+    patch:
+      tags: [第一周]
+      operationId: patchDraft
+      summary: 按版本修改草稿
+      description: |
+        只传要修改的字段。数组整组替换，传 [] 可清空。仅当状态为 DRAFT 且 version 等于
+        expectedVersion 时原子更新并递增版本。正式需求返回 409 CHANGE_REQUIRED。
+        若另一标签页已提交，返回 409 VERSION_CONFLICT。客户端保留输入并重新获取版本供用户比较。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [expectedVersion]
+              minProperties: 2
+              properties:
+                expectedVersion: { $ref: '#/components/schemas/Version' }
+                title: { $ref: '#/components/schemas/Title' }
+                description: { $ref: '#/components/schemas/Text' }
+                acceptanceCriteria: { $ref: '#/components/schemas/Criteria' }
+            example: {expectedVersion: 1, acceptanceCriteria: [超过 7 天后拒绝加入。]}
+      responses:
+        '200': { $ref: '#/components/responses/Requirement' }
+        '400': { $ref: '#/components/responses/Invalid' }
+        '401': { $ref: '#/components/responses/Unauthenticated' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/Hidden' }
+        '409': { $ref: '#/components/responses/Conflict' }
+
+  /projects/{projectId}/requirements/{requirementId}/analyses:
+    parameters:
+      - $ref: '#/components/parameters/ProjectId'
+      - $ref: '#/components/parameters/RequirementId'
+    post:
+      tags: [三月演示]
+      operationId: proposeChange
+      summary: 为正式需求提交变更提案并启动分析
+      description: expectedVersion 对应已发布的需求版本。Go 保存提案和任务快照，保持正式需求不变。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [expectedVersion, proposedDescription]
+              properties:
+                expectedVersion: { $ref: '#/components/schemas/Version' }
+                proposedDescription: { $ref: '#/components/schemas/Text' }
+            example: {expectedVersion: 3, proposedDescription: 新发邀请链接有效期为 24 小时。}
+      responses:
+        '202': { $ref: '#/components/responses/Queued' }
+        '400': { $ref: '#/components/responses/Invalid' }
+        '401': { $ref: '#/components/responses/Unauthenticated' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/Hidden' }
+        '409': { $ref: '#/components/responses/Conflict' }
+
+  /projects/{projectId}/analyses/{analysisId}:
+    parameters:
+      - $ref: '#/components/parameters/ProjectId'
+      - $ref: '#/components/parameters/AnalysisId'
+    get:
+      tags: [三月演示]
+      operationId: getAnalysis
+      summary: 读取分析进度、引用、待核实问题和分组差异
+      description: |
+        重新核验报告及其引用的可见性。无法安全分离受限内容时隐藏报告。
+        同一分析可以同时有被阻塞和可审批的组。是否可批准取决于具体组和最新权限。
+      responses:
+        '200':
+          description: version 对应整份报告。groups 中的 version 只对应各自操作组。
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Report' }
+              examples:
+                blocked:
+                  summary: 管理员重发时是否换链仍待核实
+                  value:
+                    id: A-008
+                    version: 1
+                    status: WAITING
+                    requirementId: REQ-008
+                    baseVersion: 3
+                    findings:
+                      - {sourceId: REQ-012, sourceVersion: 1, kind: CONFLICT, quote: 此链接 7 天内有效, reason: 邮件仍承诺 7 天。}
+                      - {sourceId: REQ-015, sourceVersion: 1, kind: CONFLICT, quote: 首次发送 48 小时后，向尚未接受邀请的用户重发原链接, reason: 原链接在 24 小时后已过期。}
+                      - {sourceId: REQ-018, sourceVersion: 1, kind: UNCERTAIN, quote: 首次发送 72 小时后管理员可重新发送邀请, reason: 重发是否换链尚未明确。, questionId: Q-018}
+                    groups:
+                      - id: G-1
+                        version: 1
+                        status: BLOCKED
+                        blockedBy: [Q-018]
+                        changes: []
+                ready:
+                  summary: 用户确认换链后生成新版预览，批准前正式需求仍是 v3
+                  value:
+                    id: A-008
+                    version: 2
+                    status: READY
+                    requirementId: REQ-008
+                    baseVersion: 3
+                    findings:
+                      - {sourceId: REQ-012, sourceVersion: 1, kind: CONFLICT, quote: 此链接 7 天内有效, reason: 模板与时限应同步更新。}
+                      - {sourceId: REQ-015, sourceVersion: 1, kind: CONFLICT, quote: 重发原链接, reason: 批量重发也需生成新链接。}
+                      - {sourceId: REQ-018, sourceVersion: 1, kind: CLARIFIED, quote: 管理员可重新发送邀请, reason: 已答复 Q-018，重发时生成新链接。, questionId: Q-018}
+                    groups:
+                      - id: G-1
+                        version: 2
+                        status: READY
+                        blockedBy: []
+                        changes:
+                          - {resourceId: REQ-008, baseVersion: 3, before: 邀请链接有效期为 7 天。, after: 新发邀请链接有效期为 24 小时。}
+                          - {resourceId: REQ-012, baseVersion: 1, before: 此链接 7 天内有效, after: 此链接 24 小时内有效}
+                          - {resourceId: REQ-015, baseVersion: 1, before: 48 小时后重发原链接, after: 48 小时后生成并发送新链接}
+                          - {resourceId: REQ-018, baseVersion: 1, before: 72 小时后管理员可重新发送邀请, after: 72 小时后管理员重发时生成新链接}
+        '401': { $ref: '#/components/responses/Unauthenticated' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/Hidden' }
+
+  /projects/{projectId}/analyses/{analysisId}/answers:
+    parameters:
+      - $ref: '#/components/parameters/ProjectId'
+      - $ref: '#/components/parameters/AnalysisId'
+    post:
+      tags: [三月演示]
+      operationId: answerQuestion
+      summary: 提交澄清答案并恢复分析
+      description: |
+        仅有权答复者可对待核实问题提交答案。expectedVersion 对应报告版本。
+        Go 在接收答案时使旧组预览失效，恢复前重新检查来源和权限。返回 202 后重新读取报告，
+        等待新版本并逐项预览。提交答案不等于批准。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [expectedVersion, questionId, answer]
+              properties:
+                expectedVersion: { $ref: '#/components/schemas/Version' }
+                questionId: { type: string, minLength: 1 }
+                answer: { $ref: '#/components/schemas/Text' }
+            example: {expectedVersion: 1, questionId: Q-018, answer: 每次重发时都生成新链接。}
+      responses:
+        '202': { $ref: '#/components/responses/Queued' }
+        '400': { $ref: '#/components/responses/Invalid' }
+        '401': { $ref: '#/components/responses/Unauthenticated' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/Hidden' }
+        '409': { $ref: '#/components/responses/Conflict' }
+
+  /projects/{projectId}/analyses/{analysisId}/groups/{groupId}/approve:
+    parameters:
+      - $ref: '#/components/parameters/ProjectId'
+      - $ref: '#/components/parameters/AnalysisId'
+      - name: groupId
+        in: path
+        required: true
+        schema: { type: string, minLength: 1 }
+        example: G-1
+    post:
+      tags: [三月演示]
+      operationId: approveGroup
+      summary: 批准并原子执行一个已预览的操作组
+      description: |
+        expectedVersion 取自目标组。Go 在同一 app 事务中复核审批人对所有目标的权限、组状态、
+        组版本、来源版本、前置依赖与项目知识版本。仅 READY 组可执行。受阻、失效或已执行的组
+        使用新键请求时返回 409。执行写入正式版本、批准人、审计、幂等回执及 Outbox，任一步失败全部回滚。
+        身份与读取权限通过后，同键同请求返回已完成回执，不再次执行。同键异参返回 409。
+      parameters:
+        - name: Idempotency-Key
+          in: header
+          required: true
+          description: 一个用户在同一项目中每次新批准生成一个键。网络重试复用原键，指纹包含路径与请求体。
+          schema: { type: string, minLength: 1, maxLength: 128 }
+          example: 1a1a521a-d0b3-4203-a917-e03b99c4738f
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [expectedVersion]
+              properties:
+                expectedVersion: { $ref: '#/components/schemas/Version' }
+            example: {expectedVersion: 2}
+      responses:
+        '200':
+          description: 持久化回执，发布成功后可继续查询最新正式需求。
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [receiptId, groupId, status, appliedVersions]
+                properties:
+                  receiptId: {type: string}
+                  groupId: {type: string}
+                  status: {type: string, const: APPLIED}
+                  appliedVersions:
+                    type: object
+                    additionalProperties: { $ref: '#/components/schemas/Version' }
+              example:
+                receiptId: RC-008
+                groupId: G-1
+                status: APPLIED
+                appliedVersions: {REQ-008: 4, REQ-012: 2, REQ-015: 2, REQ-018: 2}
+        '400': { $ref: '#/components/responses/Invalid' }
+        '401': { $ref: '#/components/responses/Unauthenticated' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/Hidden' }
+        '409': { $ref: '#/components/responses/Conflict' }
+
+components:
+  securitySchemes:
+    userToken:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+  parameters:
+    ProjectId:
+      name: projectId
+      in: path
+      required: true
+      schema: { type: string, minLength: 1 }
+      example: P-1
+    RequirementId:
+      name: requirementId
+      in: path
+      required: true
+      schema: { type: string, minLength: 1 }
+      example: REQ-008
+    AnalysisId:
+      name: analysisId
+      in: path
+      required: true
+      schema: { type: string, minLength: 1 }
+      example: A-008
+  responses:
+    Requirement:
+      description: 当前需求，保存成功后用返回的 version 作为下次提交依据。
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Requirement' }
+    Queued:
+      description: 已接收任务。用 analysisId 读取报告，澄清时复用同一 ID。
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [analysisId, status]
+            properties:
+              analysisId: {type: string}
+              status: {type: string, const: QUEUED}
+          example: {analysisId: A-008, status: QUEUED}
+    Invalid:
+      description: 参数、字段或请求体不符合约定。
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+    Unauthenticated:
+      description: 缺少有效用户身份。
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+    Forbidden:
+      description: 用户无权执行此操作。
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+    Hidden:
+      description: 资源不存在、跨项目或当前用户不可见。
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+    Conflict:
+      description: 版本过期、状态不允许、重复提交不同内容或操作仍受阻。读取最新数据后决定是否重试。
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+          examples:
+            draft:
+              value: {code: VERSION_CONFLICT, message: 草稿已更新，请比对新版本。, currentVersion: 2}
+            published:
+              value: {code: CHANGE_REQUIRED, message: 已发布的需求请发起变更分析。}
+            blocked:
+              value: {code: GROUP_BLOCKED, message: 请先确认管理员重发时是否生成新链接。}
+            stale:
+              value: {code: PLAN_STALE, message: 关联需求已变化，请重新分析并预览。}
+            duplicate:
+              value: {code: IDEMPOTENCY_CONFLICT, message: 此键已用于其他请求。}
+  schemas:
+    Version: {type: integer, minimum: 1}
+    Title: {type: string, minLength: 1, maxLength: 160}
+    Text: {type: string, minLength: 1, maxLength: 12000}
+    Criteria:
+      type: array
+      items: { $ref: '#/components/schemas/Text' }
+    Requirement:
+      type: object
+      required: [id, version, status, title, description, acceptanceCriteria]
+      properties:
+        id: {type: string}
+        version: { $ref: '#/components/schemas/Version' }
+        status: {type: string, enum: [DRAFT, CONFIRMED, IN_PROGRESS, COMPLETED, DEPRECATED]}
+        title: { $ref: '#/components/schemas/Title' }
+        description: { $ref: '#/components/schemas/Text' }
+        acceptanceCriteria: { $ref: '#/components/schemas/Criteria' }
+      examples:
+        - {id: REQ-008, version: 1, status: DRAFT, title: 邀请链接, description: 邀请链接有效期为 7 天。, acceptanceCriteria: []}
+    Report:
+      type: object
+      required: [id, version, status, requirementId, baseVersion, findings, groups]
+      properties:
+        id: {type: string}
+        version: { $ref: '#/components/schemas/Version' }
+        status: {type: string, enum: [QUEUED, RUNNING, WAITING, READY, FAILED, STALE, APPLIED]}
+        requirementId: {type: string}
+        baseVersion: { $ref: '#/components/schemas/Version' }
+        findings:
+          type: array
+          items:
+            type: object
+            required: [sourceId, sourceVersion, kind, quote, reason]
+            properties:
+              sourceId: {type: string}
+              sourceVersion: { $ref: '#/components/schemas/Version' }
+              kind: {type: string, enum: [CONFLICT, UNCERTAIN, CLARIFIED]}
+              quote: {type: string}
+              reason: {type: string}
+              questionId: {type: string}
+        groups:
+          type: array
+          items:
+            type: object
+            required: [id, version, status, blockedBy, changes]
+            properties:
+              id: {type: string}
+              version: { $ref: '#/components/schemas/Version' }
+              status: {type: string, enum: [BLOCKED, READY, STALE, APPLIED]}
+              blockedBy:
+                type: array
+                description: 阻塞此组的问题或前置操作组编号。
+                items: {type: string}
+              changes:
+                type: array
+                description: Go 保存的变更预览。批准时按服务端原计划执行。
+                items:
+                  type: object
+                  required: [resourceId, baseVersion, before, after]
+                  properties:
+                    resourceId: {type: string}
+                    baseVersion: { $ref: '#/components/schemas/Version' }
+                    before: { type: string }
+                    after: { type: string }
+    Error:
+      type: object
+      required: [code, message]
+      properties:
+        code: {type: string}
+        message: {type: string}
+        currentVersion: { $ref: '#/components/schemas/Version' }

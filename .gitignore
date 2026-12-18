@@ -1,0 +1,40 @@
+# Local settings and secrets
+.env
+.env.*
+!.env.example
+!.env.*.example
+*.pem
+*.key
+*.p12
+*.pfx
+*.jks
+*.keystore
+
+# JavaScript, Expo and Electron
+node_modules/
+.pnpm-store/
+.next/
+.expo/
+out/
+dist/
+*.tsbuildinfo
+coverage/
+
+# Go and Python
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+services/api/bin/
+*.exe
+*.test
+
+# Local tools and logs
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
+*.log

@@ -1,0 +1,9 @@
+node_modules/
+.expo/
+dist/
+android/
+ios/
+*.tsbuildinfo
+*.log
+.env
+.env.local

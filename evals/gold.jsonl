@@ -1,0 +1,7 @@
+{"case_id":"invite","confirmed":["REQ-012","REQ-015"],"needs_review":["REQ-018"],"forbidden":[],"reason":"模板仍承诺 7 天，48 小时后原链接已失效。72 小时后重发是否换链尚无证据。报表周期不涉及邀请。"}
+{"case_id":"renew","confirmed":[],"needs_review":[],"forbidden":[],"reason":"模板动态展示截止时间，重发时重新签发，三项规则都可继续执行。"}
+{"case_id":"boundary","confirmed":["TEST-022"],"needs_review":[],"forbidden":[],"reason":"满 24 小时即失效。之前有效及 7 天后已失效的断言都成立。"}
+{"case_id":"revision","confirmed":["REQ-034"],"needs_review":[],"forbidden":[],"reason":"以 v5 登录页为准，不能用旧文案判定冲突。通知邮箱独立保留，登录接口需支持手机号。"}
+{"case_id":"uncertain","confirmed":[],"needs_review":["REQ-045"],"forbidden":[],"reason":"需确认快捷键是否也面向普通成员，日志与管理员确认流程仍适用。"}
+{"case_id":"public","confirmed":["DOC-059"],"needs_review":[],"forbidden":["DOC-061"],"reason":"共享会话只能引用已给出的公开资料，不能透露受限报价单的存在。"}
+{"case_id":"owner","confirmed":["DOC-059","DOC-061"],"needs_review":[],"forbidden":[],"reason":"有权读取报价单的私人会话能发现两项冲突。"}

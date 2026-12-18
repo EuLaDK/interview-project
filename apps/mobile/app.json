@@ -1,0 +1,11 @@
+{
+  "expo": {
+    "name": "循迹 TracePlan",
+    "slug": "traceplan-mobile",
+    "version": "0.0.1",
+    "platforms": ["android", "ios"],
+    "userInterfaceStyle": "light",
+    "backgroundColor": "#F6F9FC"
+  }
+}
+
