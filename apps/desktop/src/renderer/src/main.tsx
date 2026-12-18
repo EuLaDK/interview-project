@@ -1,5 +1,5 @@
 import { createRoot } from 'react-dom/client'
-import './index.css'
+import '@renderer/index.css'
 
 createRoot(document.getElementById('root')!).render(
   <main className="grid min-h-screen place-content-center gap-4 bg-[#F6F9FC] text-center">

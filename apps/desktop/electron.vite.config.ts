@@ -3,8 +3,11 @@ import react from '@vitejs/plugin-react'
 import tailwindcss from '@tailwindcss/vite'
 
 export default defineConfig({
-  main: {},
+  main: {
+    resolve: { tsconfigPaths: true }
+  },
   renderer: {
+    resolve: { tsconfigPaths: true },
     plugins: [react(), tailwindcss()]
   }
 })
