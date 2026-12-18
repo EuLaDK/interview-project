@@ -13,7 +13,7 @@ type Requirement struct {
 	Code               string      `gorm:"type:text;not null" json:"code"` // 对外编号
 	Title              string      `gorm:"type:text;not null" json:"title"`
 	Description        string      `gorm:"type:text;not null" json:"description"`
-	AcceptanceCriteria []string    `grom:"type:jsonb;serializer:json;not null" json:"acceptance_criteria"` // 有序数组
+	AcceptanceCriteria []string    `gorm:"type:jsonb;serializer:json;not null" json:"acceptance_criteria"` // 有序数组
 	Status             string      `gorm:"type:text;not null" json:"status"`
 	Version            int64       `gorm:"not null" json:"version"` // 版本号
 	UpdatedAt          time.Time   `gorm:"not null" json:"updated_at"`
@@ -31,7 +31,7 @@ type RequirementVesion struct {
 	EditedBy      *pgtype.UUID `gorm:"type:uuid" json:"edited_by,omitempty"`
 	RecordedAt    time.Time    `gorm:"not null" json:"reacord_at"`
 	GroupId       *pgtype.UUID `gorm:"type:uuid" json:"group_id,omitempty"`
-	GroupVersion  *int64       `grom:"type:bigint" json:"group_version,omitempty"`
+	GroupVersion  *int64       `gorm:"type:bigint" json:"group_version,omitempty"`
 }
 
 func (RequirementVesion) TableName() string {
