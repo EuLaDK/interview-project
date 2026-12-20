@@ -9,12 +9,19 @@ import (
 )
 
 func Register(api *gin.RouterGroup, db *gorm.DB) {
-	api.POST("/analyses/:report/groups/G-1/approve", func(ctx *gin.Context) {
-		input, ok := httpapi.Bind[struct{ ExpectedVersion int }](ctx)
+	decide := func(ctx *gin.Context, reject bool) {
+		input, ok := httpapi.Bind[struct {
+			ExpectedVersion int
+			Reason          string
+		}](ctx)
 		if !ok {
 			return
 		}
 		key := ctx.GetHeader("Idempotency-Key")
+		if (reject && !httpapi.Valid(input.Reason, 2000)) || (!reject && input.Reason != "") {
+			httpapi.Fail(ctx, 400, "INVALID", "请检查审批操作与退回理由")
+			return
+		}
 		if !httpapi.Valid(key, 128) || input.ExpectedVersion < 1 {
 			httpapi.Fail(ctx, 400, "INVALID", "请提供审批请求编号和版本")
 			return
@@ -22,7 +29,7 @@ func Register(api *gin.RouterGroup, db *gorm.DB) {
 		var receipt json.RawMessage
 		err := db.WithContext(ctx.Request.Context()).Transaction(func(tx *gorm.DB) error {
 			var err error
-			receipt, err = Publish(tx, ctx.Param("report"), key, input.ExpectedVersion, ctx.GetString("userID"))
+			receipt, err = Decide(tx, ctx.Param("report"), key, input.ExpectedVersion, ctx.GetString("userID"), input.Reason)
 			return err
 		})
 		switch err {
@@ -41,5 +48,7 @@ func Register(api *gin.RouterGroup, db *gorm.DB) {
 		default:
 			httpapi.DatabaseError(ctx, err)
 		}
-	})
+	}
+	api.POST("/analyses/:report/groups/G-1/approve", func(ctx *gin.Context) { decide(ctx, false) })
+	api.POST("/analyses/:report/groups/G-1/reject", func(ctx *gin.Context) { decide(ctx, true) })
 }

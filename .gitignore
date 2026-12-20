@@ -34,6 +34,7 @@ services/api/bin/
 *.test
 
 # Local tools and logs
+evals/predictions.local.jsonl
 .idea/
 .vscode/
 .DS_Store

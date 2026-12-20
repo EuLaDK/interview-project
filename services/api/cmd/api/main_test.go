@@ -102,6 +102,24 @@ func TestLocalWorkflow(t *testing.T) {
 	}
 	otherPath := "/analyses/" + other.AnalysisID
 	call("POST", otherPath+"/answers", `{"expectedVersion":1,"questionId":"Q-018","answer":"每次重发时都生成新链接。"}`, 202)
+	// 在独立保存点内故意占用邮件的下一版快照。发布已经写过主需求后才会失败，借此验证整组回滚。
+	if err := tx.SavePoint("snapshot_failure").Error; err != nil {
+		t.Fatal(err)
+	}
+	seed := tx.Exec(`INSERT INTO app.requirement_versions(requirement_id, version, snapshot)
+        SELECT r.id,r.version+1,v.snapshot FROM app.requirements r JOIN app.requirement_versions v
+        ON v.requirement_id=r.id AND v.version=r.version WHERE r.project_id=? AND r.code='REQ-012'`, project.ID)
+	if seed.Error != nil || seed.RowsAffected != 1 {
+		t.Fatalf("没有准备好快照冲突 %v", seed.Error)
+	}
+	call("POST", approve, `{"expectedVersion":2}`, 500)
+	rolledBack := read()
+	if rolledBack.Cards["REQ-008"].Version != 3 || rolledBack.Cards["REQ-012"].Version != 1 || len(rolledBack.Tasks) != 0 || len(rolledBack.History) != len(data.History) {
+		t.Fatal("发布中途失败，当前版本、历史或任务出现部分写入")
+	}
+	if err := tx.RollbackTo("snapshot_failure").Error; err != nil {
+		t.Fatal(err)
+	}
 	for attempt := 0; attempt < 2; attempt++ {
 		call("POST", approve, `{"expectedVersion":2}`, 200)
 	}
@@ -135,4 +153,20 @@ func TestLocalWorkflow(t *testing.T) {
 	if data.Cards["REQ-008"].Version != 5 || len(data.Tasks) != 6 {
 		t.Fatal("后续发布失败")
 	}
+	// 重新提交原来的 24 小时提案，必须从当前 12 小时开始计算，不能沿用第一份报告中的 7 天。
+	call("POST", "/requirements/REQ-008/analyses", `{"expectedVersion":5,"proposedDescription":"新发邀请链接有效期为 24 小时。"}`, 202)
+	if _, err := analysis.ProcessNext(tx); err != nil {
+		t.Fatal(err)
+	}
+	data = read()
+	extension := data.Reports[len(data.Reports)-1]
+	if extension.Status != "READY" || extension.Base != 5 || !strings.Contains(extension.Groups[0].Changes[0].Before, "12 小时") {
+		t.Fatal("重新分析没有读取现行版本")
+	}
+	for _, item := range extension.Findings {
+		if item.Source == "REQ-012" && strings.Contains(item.Reason, "12 小时延长到 24 小时") {
+			return
+		}
+	}
+	t.Fatal("缺少延长有效期的依据")
 }

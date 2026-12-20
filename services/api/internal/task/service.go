@@ -15,7 +15,7 @@ func List(db *gorm.DB) ([]project.Task, error) {
 	tasks := []project.Task{}
 	err := db.Raw(`SELECT t.id,t.code,t.title,t.status,t.source_version,t.priority,t.version,
  to_char(t.due_date,'YYYY-MM-DD') AS due_date,u.email AS assignee
- FROM app.tasks t LEFT JOIN app.users u ON u.id=t.assignee WHERE t.project_id=? ORDER BY t.id`, project.ID).Scan(&tasks).Error
+ FROM app.tasks t LEFT JOIN app.users u ON u.id=t.assignee WHERE t.project_id=? ORDER BY t.id`, project.Current(db)).Scan(&tasks).Error
 	return tasks, err
 }
 
@@ -43,7 +43,7 @@ func Register(api *gin.RouterGroup, db *gorm.DB) {
 		// 编辑器中的成员和来源来自浏览器。写入时重新限定到当前项目，避免接受外部账号和错误的需求编号。
 		var member, source int
 		if input.Assignee != "" {
-			if httpapi.DatabaseError(ctx, conn.Raw(`SELECT count(*) FROM app.project_members m JOIN app.users u ON u.id=m.user_id WHERE m.project_id=? AND u.email=? AND m.role<>'Viewer'`, project.ID, input.Assignee).Scan(&member).Error) {
+			if httpapi.DatabaseError(ctx, conn.Raw(`SELECT count(*) FROM app.project_members m JOIN app.users u ON u.id=m.user_id WHERE m.project_id=? AND u.email=? AND m.role<>'Viewer'`, project.Current(conn), input.Assignee).Scan(&member).Error) {
 				return
 			}
 			if member != 1 {
@@ -52,7 +52,7 @@ func Register(api *gin.RouterGroup, db *gorm.DB) {
 			}
 		}
 		if input.Code != "" {
-			if httpapi.DatabaseError(ctx, conn.Raw("SELECT version FROM app.requirements WHERE project_id=? AND code=?", project.ID, input.Code).Scan(&source).Error) {
+			if httpapi.DatabaseError(ctx, conn.Raw("SELECT version FROM app.requirements WHERE project_id=? AND code=?", project.Current(conn), input.Code).Scan(&source).Error) {
 				return
 			}
 			if source == 0 {
@@ -63,7 +63,7 @@ func Register(api *gin.RouterGroup, db *gorm.DB) {
 		if ctx.Param("id") == "" {
 			var id int64
 			err := conn.Raw(`INSERT INTO app.tasks(project_id,title,status,priority,assignee,due_date,code,source_version)
- VALUES (?,?,?,?,(SELECT id FROM app.users WHERE email=?),NULLIF(?,'')::date,NULLIF(?,''),NULLIF(?,0)) RETURNING id`, project.ID, input.Title, input.Status, input.Priority, input.Assignee, input.DueDate, input.Code, source).Scan(&id).Error
+ VALUES (?,?,?,?,(SELECT id FROM app.users WHERE email=?),NULLIF(?,'')::date,NULLIF(?,''),NULLIF(?,0)) RETURNING id`, project.Current(conn), input.Title, input.Status, input.Priority, input.Assignee, input.DueDate, input.Code, source).Scan(&id).Error
 			if !httpapi.DatabaseError(ctx, err) {
 				ctx.JSON(201, gin.H{"id": id})
 			}
@@ -77,7 +77,7 @@ func Register(api *gin.RouterGroup, db *gorm.DB) {
 		// 仅在换绑需求时刷新来源版本，普通的看板拖动不能悄悄改变历史依据。
 		result := conn.Exec(`UPDATE app.tasks SET title=?,status=?,priority=?,assignee=(SELECT id FROM app.users WHERE email=?),due_date=NULLIF(?,'')::date,
  source_version=CASE WHEN code IS DISTINCT FROM NULLIF(?,'') THEN NULLIF(?,0) ELSE source_version END,code=NULLIF(?,''),version=version+1
- WHERE project_id=? AND id=? AND version=?`, input.Title, input.Status, input.Priority, input.Assignee, input.DueDate, input.Code, source, input.Code, project.ID, id, input.ExpectedVersion)
+ WHERE project_id=? AND id=? AND version=?`, input.Title, input.Status, input.Priority, input.Assignee, input.DueDate, input.Code, source, input.Code, project.Current(conn), id, input.ExpectedVersion)
 		if httpapi.DatabaseError(ctx, result.Error) {
 			return
 		}

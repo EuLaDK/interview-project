@@ -25,8 +25,8 @@ func propose(ctx *gin.Context, cards map[string]project.Card) *project.Report {
 		httpapi.Conflict(ctx, card.Version)
 		return nil
 	}
-	if card.ID != "REQ-008" || !httpapi.Valid(input.ProposedDescription, 12000) {
-		httpapi.Fail(ctx, 400, "INVALID", "模拟分析只支持 REQ-008 的邀请有效期变更")
+	if !httpapi.Valid(input.ProposedDescription, 12000) || (card.Status == "DRAFT" && input.ProposedDescription != card.Description) || (card.Status == "CONFIRMED" && input.ProposedDescription == card.Description) {
+		httpapi.Fail(ctx, 400, "INVALID", "草稿需先保存再提交，正式需求请填写新的描述")
 		return nil
 	}
 	return &project.Report{Requirement: card.ID, Base: card.Version, Version: 1, Status: "QUEUED", Proposal: input.ProposedDescription, Findings: []project.Finding{}, Groups: []project.Group{}}
@@ -66,10 +66,11 @@ func Register(api *gin.RouterGroup, db *gorm.DB) {
 		if !ok {
 			return
 		}
-		if input.QuestionID != "Q-018" || input.Answer != "每次重发时都生成新链接。" {
-			httpapi.Fail(ctx, 400, "INVALID", "模拟模式只支持确认重发生成新链接")
+		if !httpapi.Valid(input.Answer, 2000) || !httpapi.Valid(input.QuestionID, 100) {
+			httpapi.Fail(ctx, 400, "INVALID", "请填写问题及处理意见")
 			return
 		}
+		var status string
 		err := db.WithContext(ctx.Request.Context()).Transaction(func(tx *gorm.DB) error {
 			report, err := Find(tx, ctx.Param("report"), true)
 			if err != nil {
@@ -79,7 +80,11 @@ func Register(api *gin.RouterGroup, db *gorm.DB) {
 				httpapi.Conflict(ctx, report.Version)
 				return nil
 			}
-			Answer(report, input.Answer)
+			if !Answer(report, input.QuestionID, input.Answer, ctx.GetString("email")) {
+				httpapi.Fail(ctx, 400, "INVALID", "请核对待处理的问题与答复")
+				return nil
+			}
+			status = report.Status
 			return Save(tx, report)
 		})
 		if err == gorm.ErrRecordNotFound {
@@ -87,7 +92,7 @@ func Register(api *gin.RouterGroup, db *gorm.DB) {
 			return
 		}
 		if !ctx.IsAborted() && !httpapi.DatabaseError(ctx, err) {
-			ctx.JSON(202, gin.H{"analysisId": ctx.Param("report"), "status": "READY"})
+			ctx.JSON(202, gin.H{"analysisId": ctx.Param("report"), "status": status})
 		}
 	})
 }

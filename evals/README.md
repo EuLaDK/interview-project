@@ -12,6 +12,17 @@ python -B evals/score.py evals/predictions.example.jsonl
 
 示例刻意混入错误。应有 2/7 条完全匹配，明确冲突的精确率为 6/9，召回率为 6/7，待核实两项指标各为 1/2，受限引用 1 次。可对照 [人工标注](gold.jsonl) 里的依据定位问题。
 
+## 用本地分析服务生成预测
+
+确保本机 Python 服务已启动，在项目根目录运行以下命令。
+
+```powershell
+./services/ai/.venv/Scripts/python.exe evals/run_cases.py
+./services/ai/.venv/Scripts/python.exe evals/score.py evals/predictions.local.jsonl --strict
+```
+
+第一条命令逐个调用普通提案分析接口，只传入该案例的目标、提议和现行可见来源。第二条命令才读取标准答案。规则开发时看过这批合成输入，因此这里只能用于回归检查。它不验证检索授权过程，也不能代表模型在新项目上的效果。
+
 ## 接入真实报告
 
 1. 逐行读取 [cases.jsonl](cases.jsonl)，每条单独建会话，按 `audience` 隔离检索与缓存。每行里的 `sources` 是本次可见的候选资料，`history` 只供追溯。各行代表不同场景，同一编号可有不同内容。只把该行传给被测系统。

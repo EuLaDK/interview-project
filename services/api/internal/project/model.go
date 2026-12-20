@@ -16,6 +16,8 @@ type Finding struct {
 	Quote    string `json:"quote"`
 	Reason   string `json:"reason"`
 	Question string `json:"questionId,omitempty"`
+	Decision string `json:"decision,omitempty"`
+	Reviewer string `json:"reviewer,omitempty"`
 	After    string `json:"after"`
 }
 
@@ -35,18 +37,21 @@ type Group struct {
 }
 
 type Report struct {
-	Error       string    `json:"error,omitempty"`
-	ID          string    `json:"id"`
-	Requirement string    `json:"requirementId"`
-	Base        int       `json:"baseVersion"`
-	Version     int       `json:"version"`
-	Status      string    `json:"status"`
-	Proposal    string    `json:"proposedDescription"`
-	Findings    []Finding `json:"findings"`
-	Groups      []Group   `json:"groups"`
-	Answer      string    `json:"answer,omitempty"`
-	Approved    string    `json:"approvedAt,omitempty"`
-	ApprovedBy  string    `json:"approvedBy,omitempty"`
+	ReturnedAt   string    `json:"returnedAt,omitempty"`
+	ReturnedBy   string    `json:"returnedBy,omitempty"`
+	ReturnReason string    `json:"returnReason,omitempty"`
+	Error        string    `json:"error,omitempty"`
+	ID           string    `json:"id"`
+	Requirement  string    `json:"requirementId"`
+	Base         int       `json:"baseVersion"`
+	Version      int       `json:"version"`
+	Status       string    `json:"status"`
+	Proposal     string    `json:"proposedDescription"`
+	Findings     []Finding `json:"findings"`
+	Groups       []Group   `json:"groups"`
+	Answer       string    `json:"answer,omitempty"`
+	Approved     string    `json:"approvedAt,omitempty"`
+	ApprovedBy   string    `json:"approvedBy,omitempty"`
 }
 
 type Task struct {
@@ -69,15 +74,18 @@ type Document struct {
 }
 
 type Project struct {
-	Documents []Document      `json:"documents"`
-	Email     string          `json:"email"`
-	Role      string          `json:"role"`
-	Cards     map[string]Card `json:"requirements"`
-	History   []Card          `json:"history"`
-	Reports   []*Report       `json:"reports"`
-	Tasks     []Task          `json:"tasks"`
-	Members   []string        `json:"members"`
+	Name          string          `json:"name"`
+	Workspace     string          `json:"workspace"`
+	WorkspaceName string          `json:"workspaceName"`
+	Documents     []Document      `json:"documents"`
+	Email         string          `json:"email"`
+	Role          string          `json:"role"`
+	Cards         map[string]Card `json:"requirements"`
+	History       []Card          `json:"history"`
+	Reports       []*Report       `json:"reports"`
+	Tasks         []Task          `json:"tasks"`
+	Members       []string        `json:"members"`
 }
 
-// 本地演示仅开放 P-1，公开编号与数据库 UUID 分开。
+// 只用于识别预置的邀请示例、首次认领和测试夹具。
 const ID = "00000000-0000-0000-0000-000000000001"

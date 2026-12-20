@@ -1,14 +1,18 @@
 import type { Card } from '@/features/requirements/types'
 
 export type Report = {
+  requirementId: string
   id: string
   version: number
-  status: 'QUEUED' | 'RUNNING' | 'FAILED' | 'WAITING' | 'READY' | 'APPLIED' | 'STALE'
+  status: 'QUEUED' | 'RUNNING' | 'FAILED' | 'WAITING' | 'READY' | 'APPLIED' | 'STALE' | 'REJECTED'
+  returnedAt?: string
+  returnedBy?: string
+  returnReason?: string
   error?: string
   proposedDescription: string
   approvedAt?: string
   approvedBy?: string
-  findings: {sourceId: string, sourceVersion: number, kind: string, quote: string, reason: string}[]
+  findings: {sourceId: string, sourceVersion: number, kind: string, quote: string, reason: string, questionId?:string, decision?:string, reviewer?:string}[]
   groups: {version: number, changes: {resourceId: string, baseVersion: number, before: string, after: string}[]}[]
 }
 
@@ -27,6 +31,9 @@ export type Task = {
 export type ProjectDocument = {id: number, title: string, body: string, version: number}
 
 export type Project = {
+  name: string
+  workspace: string
+  workspaceName: string
   documents: ProjectDocument[]
   email: string
   role: 'Owner' | 'Admin' | 'Member' | 'Viewer'

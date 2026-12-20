@@ -1,5 +1,5 @@
-import { redirect } from 'next/navigation'
+import WorkspacePicker from '@/features/workspace/WorkspacePicker'
 
 export default function Page() {
-  redirect('/w/W-1/p/P-1')
+  return <WorkspacePicker enterSingle/>
 }

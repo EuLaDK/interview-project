@@ -13,6 +13,7 @@ import (
 	"traceplan/api/internal/approval"
 	"traceplan/api/internal/auth"
 	"traceplan/api/internal/document"
+	"traceplan/api/internal/github"
 	"traceplan/api/internal/middleware"
 	"traceplan/api/internal/permission"
 	"traceplan/api/internal/platform/config"
@@ -21,6 +22,7 @@ import (
 	"traceplan/api/internal/project"
 	"traceplan/api/internal/requirement"
 	"traceplan/api/internal/task"
+	"traceplan/api/internal/workspace"
 )
 
 func routes(db *gorm.DB) *gin.Engine {
@@ -32,13 +34,17 @@ func routes(db *gorm.DB) *gin.Engine {
 		}
 	})
 	auth.Register(router, db)
-	api := router.Group("/api/v1/projects/P-1", middleware.Session(db))
+	router.GET("/api/v1/inbox", middleware.Session(db), workspace.Inbox(db))
+	directory := router.Group("/api/v1/projects", middleware.Session(db))
+	project.Register(directory, db)
+	api := directory.Group("/:project")
 	permission.Register(api, db)
 	requirement.Register(api, db)
 	analysis.Register(api, db)
 	approval.Register(api, db)
 	task.Register(api, db)
 	document.Register(api, db)
+	github.Register(api, db)
 	api.GET("", func(ctx *gin.Context) {
 		var data project.Project
 		data.Email = ctx.GetString("email")
@@ -61,7 +67,12 @@ func routes(db *gorm.DB) *gin.Engine {
 			if data.Documents, err = document.List(tx); err != nil {
 				return err
 			}
-			return tx.Raw(`SELECT u.email FROM app.users u JOIN app.project_members m ON u.id=m.user_id WHERE m.project_id=? AND m.role<>'Viewer' ORDER BY email`, project.ID).Scan(&data.Members).Error
+			var metadata struct{ Name, Workspace, WorkspaceName string }
+			if err := tx.Raw(`SELECT p.name,'W-'||w.number AS workspace,w.name AS workspace_name FROM app.projects p JOIN app.workspaces w ON p.workspace_id=w.id WHERE p.id=?`, project.Current(tx)).Scan(&metadata).Error; err != nil {
+				return err
+			}
+			data.Name, data.Workspace, data.WorkspaceName = metadata.Name, metadata.Workspace, metadata.WorkspaceName
+			return tx.Raw(`SELECT u.email FROM app.users u JOIN app.project_members m ON u.id=m.user_id WHERE m.project_id=? AND m.role<>'Viewer' ORDER BY email`, project.Current(tx)).Scan(&data.Members).Error
 		}, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
 		if !httpapi.DatabaseError(ctx, err) {
 			ctx.JSON(200, data)

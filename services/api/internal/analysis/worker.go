@@ -13,7 +13,7 @@ import (
 	"traceplan/api/internal/requirement"
 )
 
-func analyze(report *project.Report, cards map[string]project.Card) error {
+func analyze(report *project.Report, cards map[string]project.Card, demo bool) error {
 	card := cards[report.Requirement]
 	sources := map[string]string{}
 	for id, item := range cards {
@@ -21,11 +21,39 @@ func analyze(report *project.Report, cards map[string]project.Card) error {
 			sources[id] = item.Description
 		}
 	}
-	findings, err := aiclient.Analyze(report.Proposal, sources)
+	invitation := demo && card.ID == "REQ-008"
+	findings, err := aiclient.Analyze(report.Proposal, sources, card.ID, invitation)
 	if err != nil {
 		return err
 	}
 	group := project.Group{ID: "G-1", Version: 1, Status: "READY", Blocked: []string{}, Changes: []project.Change{{ID: card.ID, Base: card.Version, Before: card.Description, After: report.Proposal}}}
+	if !invitation {
+		// 普通提案只允许改目标本身。即使模拟服务返回了其他修改，也不能进入执行组。
+		for index := range findings {
+			item := &findings[index]
+			quote, ok := sources[item.Source]
+			if !ok || item.Quote != quote || !httpapi.Valid(item.Reason, 1000) {
+				return errors.New("引用与项目原文不符")
+			}
+			// 服务端自行生成问题编号。AI 无权提供审批人、处理意见或可执行修改。
+			item.Question, item.Decision, item.Reviewer, item.After = "", "", "", ""
+			switch item.Kind {
+			case "REFERENCE":
+				if !strings.Contains(quote, "["+card.ID+"]") && !strings.Contains(report.Proposal, "["+item.Source+"]") {
+					return errors.New("原文中缺少显式引用")
+				}
+			case "CONFLICT", "UNCERTAIN":
+				item.Question = "review-" + item.Source
+				group.Blocked = append(group.Blocked, item.Question)
+			default:
+				return errors.New("未知的分析结论")
+			}
+			item.Version = cards[item.Source].Version
+			delete(sources, item.Source)
+		}
+		prepare(report, group, findings)
+		return nil
+	}
 	// 模拟场景有三条已知关联。每核对一条就从表中删除，防止重复引用冒充完整结果。
 	kinds := map[string]string{"REQ-012": "CONFLICT", "REQ-015": "CONFLICT", "REQ-018": "UNCERTAIN"}
 	for _, code := range []string{"REQ-015", "REQ-018"} {
@@ -36,6 +64,7 @@ func analyze(report *project.Report, cards map[string]project.Card) error {
 	for index := range findings {
 		item := &findings[index]
 		source := cards[item.Source]
+		item.Question, item.Decision, item.Reviewer = "", "", ""
 		if kinds[item.Source] == "" || item.Kind != kinds[item.Source] || item.Quote != source.Description || !httpapi.Valid(item.After, 12000) || !httpapi.Valid(item.Reason, 12000) {
 			return errors.New("分析引用与原文不符")
 		}
@@ -48,31 +77,37 @@ func analyze(report *project.Report, cards map[string]project.Card) error {
 		if item.Kind == "UNCERTAIN" {
 			item.Question = "Q-018"
 			group.Blocked = append(group.Blocked, item.Question)
-			group.Status = "BLOCKED"
 		}
 		group.Changes = append(group.Changes, project.Change{ID: source.ID, Base: source.Version, Before: source.Description, After: item.After})
 	}
+	prepare(report, group, findings)
+	return nil
+}
+
+func prepare(report *project.Report, group project.Group, findings []project.Finding) {
 	report.Findings = findings
-	report.Groups = []project.Group{group}
 	report.Status = "READY"
 	if len(group.Blocked) > 0 {
 		report.Status = "WAITING"
+		group.Status = "BLOCKED"
 	}
-	return nil
+	report.Groups = []project.Group{group}
 }
 
 // 领取和写回各使用一次短事务。调用 Python 期间不持有数据库锁。
 func ProcessNext(db *gorm.DB) (bool, error) {
-	var id string
+	var job struct{ ID, Project string }
 	result := db.Raw(`WITH next AS (
-   SELECT id FROM app.analyses WHERE project_id=? AND (report->>'status'='QUEUED' OR
+   SELECT id,project_id FROM app.analyses WHERE (report->>'status'='QUEUED' OR
      (report->>'status'='RUNNING' AND claimed_at < now()-interval '30 seconds'))
    ORDER BY id LIMIT 1 FOR UPDATE SKIP LOCKED
  ) UPDATE app.analyses AS job SET claimed_at=now(),report=jsonb_set(report,'{status}','"RUNNING"')
- FROM next WHERE job.id=next.id AND job.project_id=? RETURNING 'A-'||job.id::text`, project.ID, project.ID).Scan(&id)
+ FROM next WHERE job.id=next.id AND job.project_id=next.project_id RETURNING 'A-'||job.id::text AS id,job.project_id AS project`).Scan(&job)
 	if result.Error != nil || result.RowsAffected == 0 {
 		return false, result.Error
 	}
+	db = db.WithContext(project.WithID(db.Statement.Context, job.Project))
+	id := job.ID
 	report, err := Find(db, id, false)
 	if err != nil {
 		return true, err
@@ -83,11 +118,15 @@ func ProcessNext(db *gorm.DB) (bool, error) {
 	}
 	if cards[report.Requirement].Version != report.Base {
 		report.Status = "STALE"
-	} else if err := analyze(report, cards); err != nil {
+	} else if err := analyze(report, cards, job.Project == project.ID); err != nil {
 		report.Status = "FAILED"
 		report.Error = err.Error()
 	}
 	return true, db.Transaction(func(tx *gorm.DB) error {
+		// 与草稿保存、审批共用同一个项目锁，防止刚核对完版本，写回前又被别人更新。
+		if err := tx.Exec("SELECT id FROM app.projects WHERE id=? FOR UPDATE", project.Current(tx)).Error; err != nil {
+			return err
+		}
 		// 并发审批可能已经使提案失效，旧的分析结果不能覆盖新的状态。
 		current, err := Find(tx, id, true)
 		if err != nil {
@@ -100,6 +139,12 @@ func ProcessNext(db *gorm.DB) (bool, error) {
 			fresh, err := requirement.Cards(tx)
 			if err != nil {
 				return err
+			}
+			for _, finding := range report.Findings {
+				if fresh[finding.Source].Version != finding.Version {
+					report.Status, report.Groups[0].Status = "STALE", "STALE"
+					break
+				}
 			}
 			for _, change := range report.Groups[0].Changes {
 				if fresh[change.ID].Version != change.Base {

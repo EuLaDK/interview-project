@@ -15,14 +15,14 @@ var ErrBlocked = errors.New("group blocked")
 var ErrKey = errors.New("idempotency key reused")
 var ErrPermission = errors.New("approval permission revoked")
 
-func Publish(tx *gorm.DB, id, key string, version int, userID string) (json.RawMessage, error) {
+func Decide(tx *gorm.DB, id, key string, version int, userID, reason string) (json.RawMessage, error) {
 	// 同一个项目串行发布。网络断开重试时，用相同的请求编号读取第一次保存的回执。
-	if err := tx.Exec("SELECT id FROM app.projects WHERE id=? FOR UPDATE", project.ID).Error; err != nil {
+	if err := tx.Exec("SELECT id FROM app.projects WHERE id=? FOR UPDATE", project.Current(tx)).Error; err != nil {
 		return nil, err
 	}
 	// 在事务里锁住成员行，直到发布完成。前端看到审批按钮后，角色仍有可能发生变化。
 	var actor struct{ Role, Email string }
-	if err := tx.Raw("SELECT m.role,u.email FROM app.project_members m JOIN app.users u ON u.id=m.user_id WHERE m.project_id=? AND m.user_id=? FOR SHARE OF m", project.ID, userID).Scan(&actor).Error; err != nil {
+	if err := tx.Raw("SELECT m.role,u.email FROM app.project_members m JOIN app.users u ON u.id=m.user_id WHERE m.project_id=? AND m.user_id=? FOR SHARE OF m", project.Current(tx), userID).Scan(&actor).Error; err != nil {
 		return nil, err
 	}
 	if !permission.CanApprove(actor.Role) {
@@ -32,13 +32,15 @@ func Publish(tx *gorm.DB, id, key string, version int, userID string) (json.RawM
 		Report       string
 		GroupVersion int
 		Receipt      string
+		Reason       string
+		Actor        string
 	}
-	result := tx.Raw("SELECT 'A-'||analysis_id::text AS report,group_version,receipt::text FROM app.approvals WHERE project_id=? AND request_key=?", project.ID, key).Scan(&previous)
+	result := tx.Raw("SELECT 'A-'||analysis_id::text AS report,group_version,receipt::text,receipt->>'reason' AS reason,receipt->>'actor' AS actor FROM app.approvals WHERE project_id=? AND request_key=?", project.Current(tx), key).Scan(&previous)
 	if result.Error != nil {
 		return nil, result.Error
 	}
 	if result.RowsAffected > 0 {
-		if previous.Report != id || version != previous.GroupVersion {
+		if previous.Report != id || version != previous.GroupVersion || previous.Reason != reason || (previous.Actor != "" && previous.Actor != userID) {
 			return nil, ErrKey
 		}
 		return json.RawMessage(previous.Receipt), nil
@@ -53,6 +55,14 @@ func Publish(tx *gorm.DB, id, key string, version int, userID string) (json.RawM
 	group := &report.Groups[0]
 	if group.Status == "STALE" || group.Version != version {
 		return nil, requirement.ErrConflict
+	}
+	// 退回只归档决定与原始差异。保留原报告，重新送审时从当前需求创建另一份报告。
+	if reason != "" {
+		if report.Status != "READY" && report.Status != "WAITING" {
+			return nil, ErrBlocked
+		}
+		report.ReturnedAt, report.ReturnedBy, report.ReturnReason = time.Now().UTC().Format(time.RFC3339), actor.Email, reason
+		return archive(tx, report, key, userID, "REJECTED", nil)
 	}
 	if group.Status != "READY" || len(group.Blocked) > 0 {
 		return nil, ErrBlocked
@@ -76,31 +86,45 @@ func Publish(tx *gorm.DB, id, key string, version int, userID string) (json.RawM
 		}
 		card.Description = change.After
 		card.Version++
-		if err := requirement.Save(tx, card); err != nil {
+		if err := requirement.Publish(tx, card); err != nil {
 			return nil, err
 		}
-		if err := tx.Exec("INSERT INTO app.tasks(project_id,code,status,title,source_version) VALUES (?,?,'待处理',?,?)", project.ID, change.ID, card.Title, card.Version).Error; err != nil {
+		if err := tx.Exec("INSERT INTO app.tasks(project_id,code,status,title,source_version) VALUES (?,?,'待处理',?,?)", project.Current(tx), change.ID, card.Title, card.Version).Error; err != nil {
 			return nil, err
 		}
 		versions[card.ID] = card.Version
 	}
 	report.Approved = time.Now().UTC().Format(time.RFC3339)
 	report.ApprovedBy = actor.Email
-	report.Status = "APPLIED"
+	return archive(tx, report, key, userID, "APPLIED", versions)
+}
+
+func archive(tx *gorm.DB, report *project.Report, key, userID, status string, versions map[string]int) (json.RawMessage, error) {
+	group := &report.Groups[0]
+	report.Status = status
 	report.Version++
-	group.Status = "APPLIED"
+	group.Status = status
 	if err := analysis.Save(tx, report); err != nil {
 		return nil, err
 	}
-	receipt, err := json.Marshal(map[string]any{"receiptId": "R-" + id, "status": "APPLIED", "groupId": group.ID, "appliedVersions": versions})
+	receipt, err := json.Marshal(map[string]any{"receiptId": "R-" + report.ID, "status": status, "groupId": group.ID, "appliedVersions": versions, "actor": userID, "reason": report.ReturnReason})
 	if err != nil {
 		return nil, err
 	}
-	err = tx.Exec("INSERT INTO app.approvals SELECT project_id,id,?,?,?::jsonb FROM app.analyses WHERE project_id=? AND 'A-'||id::text=?", key, version, string(receipt), project.ID, id).Error
+	err = tx.Exec("INSERT INTO app.approvals SELECT project_id,id,?,?,?::jsonb FROM app.analyses WHERE project_id=? AND 'A-'||id::text=?", key, group.Version, string(receipt), project.Current(tx), report.ID).Error
 	if err != nil {
 		return nil, err
 	}
-	// 本地示例中的其他报告都基于同一条邀请规则，发布后旧预览需要重新分析。
-	err = tx.Exec(`UPDATE app.analyses SET report=jsonb_set(jsonb_set(report,'{status}','"STALE"'),'{groups,0,status}','"STALE"') WHERE project_id=? AND report->>'status' IN ('WAITING','READY')`, project.ID).Error
+	// 只让依赖本次发布内容的提案失效，另一个独立草稿仍可以继续审批。
+	if status == "REJECTED" {
+		return receipt, nil
+	}
+	changed := make([]string, 0, len(versions))
+	for code := range versions {
+		changed = append(changed, code)
+	}
+	err = tx.Exec(`UPDATE app.analyses SET report=jsonb_set(jsonb_set(report,'{status}','"STALE"'),'{groups,0,status}','"STALE"')
+        WHERE project_id=? AND report->>'status' IN ('WAITING','READY') AND
+        (report->>'requirementId' IN ? OR EXISTS (SELECT 1 FROM jsonb_array_elements(report->'findings') item WHERE item->>'sourceId' IN ?))`, project.Current(tx), changed, changed).Error
 	return receipt, err
 }

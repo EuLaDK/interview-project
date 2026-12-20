@@ -3,12 +3,12 @@
 import { useState } from 'react'
 import Link from 'next/link'
 import { Plus } from 'lucide-react'
-import { base, useProject } from '@/components/layout/ProjectLayout'
+import { useProject } from '@/components/layout/ProjectLayout'
 import type { Task } from '@/types/api'
 import TaskEditor, { saveTask, stages } from './TaskEditor'
 
 export default function TaskBoard() {
-  const {project,run,busy} = useProject()
+  const {base, project,run,busy} = useProject()
   const [editing,setEditing] = useState<Task>()
   const [mine,setMine] = useState(false)
   const readOnly = project.role === 'Viewer'

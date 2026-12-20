@@ -10,8 +10,8 @@ import (
 	"traceplan/api/internal/project"
 )
 
-func Analyze(proposal string, sources map[string]string) ([]project.Finding, error) {
-	body, err := json.Marshal(map[string]any{"proposedDescription": proposal, "sources": sources})
+func Analyze(proposal string, sources map[string]string, target string, invitation bool) ([]project.Finding, error) {
+	body, err := json.Marshal(map[string]any{"proposedDescription": proposal, "sources": sources, "target": target, "invitation": invitation})
 	if err != nil {
 		return nil, err
 	}
@@ -26,7 +26,7 @@ func Analyze(proposal string, sources map[string]string) ([]project.Finding, err
 		return nil, errors.New("请输入「新发邀请链接有效期为 24 小时。」支持 1 至 48 小时。")
 	}
 	var findings []project.Finding
-	if response.StatusCode != 200 || json.NewDecoder(io.LimitReader(response.Body, 1<<20)).Decode(&findings) != nil || len(findings) != 3 {
+	if response.StatusCode != 200 || json.NewDecoder(io.LimitReader(response.Body, 1<<20)).Decode(&findings) != nil || findings == nil || (invitation && len(findings) != 3) {
 		return nil, errors.New("分析未返回完整依据")
 	}
 	return findings, nil

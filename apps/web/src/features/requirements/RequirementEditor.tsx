@@ -1,7 +1,7 @@
 'use client'
 
 import Link from 'next/link'
-import { base, useProject } from '@/components/layout/ProjectLayout'
+import { useProject } from '@/components/layout/ProjectLayout'
 import { useState, useEffect } from 'react'
 import { useRouter, useSearchParams } from 'next/navigation'
 import { getRequirement, saveDraft } from './api'
@@ -10,7 +10,7 @@ import type { Card } from './types'
 const blank: Card = {id: '', title: '', description: '', acceptanceCriteria: [], version: 0, status: 'DRAFT'}
 
 export default function RequirementEditor({id}: {id:string}) {
-  const {project,run,busy} = useProject()
+  const {base, project,run,busy} = useProject()
   const {history} = project
   const router = useRouter()
   const version = useSearchParams().get('version')
@@ -47,7 +47,10 @@ export default function RequirementEditor({id}: {id:string}) {
           {latest && latest.version !== editing.version && <article>当前 v{latest.version} · {latest.title}<p>{latest.description}</p>{latest.acceptanceCriteria.join(' / ')}<button type="button" onClick={() => setEditing({...editing,version:latest.version})}>以此版本为基础保留我的输入</button></article>}
           <button className="primary" disabled={busy}>保存草稿</button>
         </form> : <><h2>{editing.title}</h2><p>{editing.description}</p>{editing.acceptanceCriteria.map((text,index) => <p key={index}>验收标准 · {text}</p>)}
-          {editing.id !== 'REQ-022' && <Link className="primary" href={base+'/analyses/'+(project.reports.at(-1)?.id || 'new')}>查看邀请变更</Link>}</>}
+        </>}
+        {editing.id && project.role !== 'Viewer' && <Link href={`${base}/analyses/new?target=${editing.id}`}>
+          {editing.status === 'DRAFT' ? '提交已保存的草稿审核' : '提出变更'}
+        </Link>}
         {history.filter(card => card.id === editing.id).map(card => <details key={card.version}><summary>历史版本 v{card.version} · {card.title}</summary><p>{card.description}</p>{card.acceptanceCriteria.join(' / ')}</details>)}
   </section>
 }

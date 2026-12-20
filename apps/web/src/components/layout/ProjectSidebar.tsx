@@ -1,7 +1,7 @@
-import { FileText, GitCompareArrows, History, Kanban, Layers, LayoutDashboard, ListChecks, Waypoints } from 'lucide-react'
+import { ClipboardCheck, FileText, GitCompareArrows, History, Kanban, Layers, LayoutDashboard, ListChecks, Waypoints } from 'lucide-react'
 import Link from 'next/link'
 import { usePathname } from 'next/navigation'
-import { base, useProject } from './ProjectLayout'
+import { useProject } from './ProjectLayout'
 import { request } from '@/lib/api/client'
 
 const pages = [
@@ -9,15 +9,16 @@ const pages = [
   ['/tasks', '任务看板', Kanban], ['/documents', '项目文档', FileText],
   ['/graph', '知识图谱', Waypoints], ['/analyses', '影响分析', GitCompareArrows],
   ['/decisions', '决策记录', History],
+  ['/acceptance', '交付验收', ClipboardCheck],
 ] as const
 
 export default function ProjectSidebar() {
+  const {base, project} = useProject()
   const path = usePathname().slice(base.length)
-  const {project} = useProject()
   const pending = project.reports.filter(item => ['WAITING','READY'].includes(item.status))
   return <aside>
     <strong className="brand"><Waypoints size={30}/> TracePlan</strong>
-    <div className="workspace"><Layers/> 循迹工作室</div>
+    <Link href="/projects" className="workspace"><Layers/>{project.workspaceName}</Link>
     <nav>{pages.map(([route,title,Icon]) => {
       const analysis = route === '/analyses'
       const href = analysis ? `${base}${route}/${project.reports.at(-1)?.id || 'new'}` : base + route

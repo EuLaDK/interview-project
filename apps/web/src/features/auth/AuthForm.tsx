@@ -12,7 +12,7 @@ export default function AuthForm({mode}: {mode: 'login' | 'register'}) {
   return <main className="auth"><section>
     <strong className="brand"><Waypoints size={30}/> TracePlan</strong>
     <h1>{login ? '登录循迹' : '注册账号'}</h1>
-    <p>{login ? '从一条需求开始，追踪变更、依据和交付。' : '本机首个账号成为项目负责人。后续账号需由负责人添加到项目。'}</p>
+    <p>{login ? '从一条需求开始，追踪变更、依据和交付。' : '注册后拥有个人空间，可创建私有项目。本机首个账号同时获得演示项目。'}</p>
     <form onSubmit={async event => {
       event.preventDefault()
       const body = Object.fromEntries(new FormData(event.currentTarget))

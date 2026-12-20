@@ -8,8 +8,8 @@ import ProjectSidebar from './ProjectSidebar'
 import ProjectHeader from './ProjectHeader'
 import { useAnalysisProgress } from '@/hooks/useAnalysisProgress'
 
-export const base = '/w/W-1/p/P-1'
 const context = createContext<{
+  base: string
   project: Project
   busy: boolean
   run: <T>(action: () => Promise<T>) => Promise<T | undefined>
@@ -21,7 +21,7 @@ export function useProject() {
   return value
 }
 
-export default function ProjectLayout({children}: {children: React.ReactNode}) {
+export default function ProjectLayout({children,base}: {children: React.ReactNode,base:string}) {
   const [project, setProject] = useState<Project>()
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
@@ -30,10 +30,12 @@ export default function ProjectLayout({children}: {children: React.ReactNode}) {
   useEffect(() => {
     setError('')
     let active = true
-    request<Project>().then(data => {
+    const refresh = () => request<Project>().then(data => {
       if (active) setProject(data)
     }).catch(error => {if (active) {setProject(undefined); setError(error.message)}})
-    return () => {active = false}
+    refresh()
+    window.addEventListener('focus',refresh)
+    return () => {active = false; window.removeEventListener('focus',refresh)}
   }, [path])
 
   // 保存后更新所有共享视图。即使版本冲突也会拉取最新内容，编辑器仍保留本地输入。
@@ -45,12 +47,13 @@ export default function ProjectLayout({children}: {children: React.ReactNode}) {
     } catch (error) {
       setError((error as Error).message)
     } finally {
-      await request<Project>().then(setProject).catch(error => setError(error.message))
+      await request<Project>().then(setProject).catch(error => {setProject(undefined);setError(error.message)})
       setBusy(false)
     }
   }
-  if (!project) return <main>{error || '正在加载项目…'} {error && <><button onClick={() => location.reload()}>重试</button><a href="/login">切换账号</a></>}</main>
-  return <context.Provider value={{project,busy,run}}>
+  if (!project) return <main>{error || '正在加载项目…'} {error && <><button onClick={() => location.reload()}>重试</button><a href="/projects">我的项目</a></>}</main>
+  if (!base.startsWith(`/w/${project.workspace}/`)) return <main>项目不属于该空间。<a href="/projects">我的项目</a></main>
+  return <context.Provider value={{base,project,busy,run}}>
     <ProjectSidebar/>
     <ProjectHeader/>
     <main>{error && <p role="alert">{error}</p>}{children}</main>

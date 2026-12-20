@@ -15,7 +15,7 @@ var reference = regexp.MustCompile(`\[(REQ-[0-9]+)\]`)
 
 func List(db *gorm.DB) ([]project.Document, error) {
 	documents := []project.Document{}
-	err := db.Table("app.documents").Where("project_id=?", project.ID).Order("id").Find(&documents).Error
+	err := db.Table("app.documents").Where("project_id=?", project.Current(db)).Order("id").Find(&documents).Error
 	return documents, err
 }
 
@@ -45,7 +45,7 @@ func Register(api *gin.RouterGroup, db *gorm.DB) {
 				ids = append(ids, code)
 			}
 			var count int64
-			if httpapi.DatabaseError(ctx, conn.Table("app.requirements").Where("project_id=? AND code IN ?", project.ID, ids).Count(&count).Error) {
+			if httpapi.DatabaseError(ctx, conn.Table("app.requirements").Where("project_id=? AND code IN ?", project.Current(conn), ids).Count(&count).Error) {
 				return
 			}
 			if count != int64(len(ids)) {
@@ -55,7 +55,7 @@ func Register(api *gin.RouterGroup, db *gorm.DB) {
 		}
 		var id int64
 		if ctx.Param("id") == "" {
-			err := conn.Raw("INSERT INTO app.documents(project_id,title,body) VALUES (?,?,?) RETURNING id", project.ID, input.Title, input.Body).Scan(&id).Error
+			err := conn.Raw("INSERT INTO app.documents(project_id,title,body) VALUES (?,?,?) RETURNING id", project.Current(conn), input.Title, input.Body).Scan(&id).Error
 			if !httpapi.DatabaseError(ctx, err) {
 				ctx.JSON(201, gin.H{"id": id})
 			}
@@ -66,7 +66,7 @@ func Register(api *gin.RouterGroup, db *gorm.DB) {
 			httpapi.Fail(ctx, 400, "INVALID", "文档编号或版本无效")
 			return
 		}
-		result := conn.Exec("UPDATE app.documents SET title=?,body=?,version=version+1 WHERE project_id=? AND id=? AND version=?", input.Title, input.Body, project.ID, id, input.ExpectedVersion)
+		result := conn.Exec("UPDATE app.documents SET title=?,body=?,version=version+1 WHERE project_id=? AND id=? AND version=?", input.Title, input.Body, project.Current(conn), id, input.ExpectedVersion)
 		if httpapi.DatabaseError(ctx, result.Error) {
 			return
 		}

@@ -1,17 +1,18 @@
 import { useRef, useState } from 'react'
 import { Sparkles, X } from 'lucide-react'
 import Link from 'next/link'
-import { base, useProject } from '@/components/layout/ProjectLayout'
+import { useProject } from '@/components/layout/ProjectLayout'
 import { request } from '@/lib/api/client'
 import type { Project } from '@/types/api'
 
 const examples = ['为什么不能重发原链接？','邀请链接多久过期？','还有哪些任务？']
 
-function answer(question: string, project: Project) {
+function answer(question: string, project: Project, base: string) {
   const {requirements, tasks, reports} = project
   const current = requirements['REQ-008']
-  const pending = reports.findLast(item => ['WAITING','READY'].includes(item.status))
-  const approved = reports.findLast(item => item.status === 'APPLIED')
+  const invitation = reports.filter(item => item.requirementId === 'REQ-008')
+  const pending = invitation.findLast(item => ['WAITING','READY'].includes(item.status))
+  const approved = invitation.findLast(item => item.status === 'APPLIED')
   const report = pending || approved
   const incomplete = tasks.filter(task => task.status !== '已完成' && (!question.includes('我的') || task.assignee === project.email))
   if (/任务|进度|待办/.test(question)) return <>
@@ -19,6 +20,7 @@ function answer(question: string, project: Project) {
     {incomplete.map(task => <p key={task.id}>{task.title} · {task.status}</p>)}
     <Link href={base+'/tasks'}>查看任务看板 →</Link>
   </>
+  if (!base.endsWith('/P-1')) return <p>本项目的本地助手目前支持查询任务进度。</p>
   if (!/邀请|重发|过期|有效|链接|提醒|冲突/.test(question)) return <p>本地模拟支持邀请有效期、重发规则和任务进度。可以试试上面的问题。</p>
   const resend = report?.findings.find(item => item.sourceId === 'REQ-015')
   return <>
@@ -37,7 +39,7 @@ export default function AssistantPanel() {
   const [question,setQuestion] = useState('')
   const [response,setResponse] = useState<React.ReactNode>()
   const [loading,setLoading] = useState(false)
-  const {project} = useProject()
+  const {base, project} = useProject()
   async function ask(text: string) {
     if (!text.trim()) return
     setQuestion(text)
@@ -45,7 +47,7 @@ export default function AssistantPanel() {
     setResponse(null)
     try {
       // 每次提问重新核对当前权限和已发布版本，避免引用页面缓存的旧报告。
-      setResponse(answer(text,await request<Project>()))
+      setResponse(answer(text,await request<Project>(),base))
     } catch (error) {
       setResponse(<p role="alert">{(error as Error).message}</p>)
     } finally {
@@ -61,7 +63,7 @@ export default function AssistantPanel() {
         <button className="push" aria-label="关闭助手" onClick={() => dialog.current?.close()}><X size={18}/></button>
       </div>
       <p>{project.email} · 本地模拟，仅使用本项目可见记录</p>
-      {examples.map(text => <button disabled={loading} key={text} onClick={() => ask(text)}>{text}</button>)}
+      {(base.endsWith('/P-1') ? examples : examples.slice(2)).map(text => <button disabled={loading} key={text} onClick={() => ask(text)}>{text}</button>)}
       <form onSubmit={event => {event.preventDefault(); ask(question)}}>
         <label>向项目提问<input required value={question} onChange={event => setQuestion(event.target.value)}/></label>
         <button className="primary" disabled={loading}>提问</button>

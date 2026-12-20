@@ -25,18 +25,34 @@ func Register(api *gin.RouterGroup, db *gorm.DB) {
 			ctx.JSON(200, cards[id])
 			return
 		}
-		if id == "" {
-			var number int
-			if httpapi.DatabaseError(ctx, conn.Raw("SELECT nextval('app.draft_code')").Scan(&number).Error) {
-				return
-			}
-			ctx.Set("draftCode", fmt.Sprintf("REQ-%03d", number))
-		}
 		card := Draft(ctx, &project.Project{Cards: cards})
 		if ctx.IsAborted() {
 			return
 		}
-		err = conn.Transaction(func(tx *gorm.DB) error { return Save(tx, card) })
+		err = conn.Transaction(func(tx *gorm.DB) error {
+			if id == "" {
+				// 更新项目行自动加锁。同一项目并发建卡不会撞号，其他项目可独立从 001 开始。
+				var number int
+				if err := tx.Raw("UPDATE app.projects SET last_requirement=last_requirement+1 WHERE id=? RETURNING last_requirement", project.Current(tx)).Scan(&number).Error; err != nil {
+					return err
+				}
+				card.ID = fmt.Sprintf("REQ-%03d", number)
+			}
+			if id != "" {
+				// 和审批保持相同的加锁顺序。先锁项目，再改需求和报告，避免并发提交互相等待。
+				if err := tx.Exec("SELECT id FROM app.projects WHERE id=? FOR UPDATE", project.Current(tx)).Error; err != nil {
+					return err
+				}
+			}
+			if err := Save(tx, card); err != nil {
+				return err
+			}
+			if id == "" {
+				return nil
+			}
+			return tx.Exec(`UPDATE app.analyses SET report=jsonb_set(jsonb_set(report,'{status}','"STALE"'),'{groups,0,status}','"STALE"')
+              WHERE project_id=? AND report->>'requirementId'=? AND report->>'status'='READY'`, project.Current(tx), id).Error
+		})
 		if errors.Is(err, ErrConflict) {
 			httpapi.Conflict(ctx, card.Version)
 			return

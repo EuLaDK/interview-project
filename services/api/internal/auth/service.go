@@ -33,6 +33,9 @@ func register(db *gorm.DB, email, password string) (string, error) {
 		if result.RowsAffected == 0 {
 			return ErrDuplicate
 		}
+		if err := tx.Exec("INSERT INTO app.workspaces(name,personal_owner) VALUES ('个人空间',?)", id).Error; err != nil {
+			return err
+		}
 		// 项目只有一个 Owner。唯一索引保证同时注册时也只有一个账号能获得初始权限。
 		return tx.Exec("INSERT INTO app.project_members (project_id,user_id,role) VALUES (?,?,'Owner') ON CONFLICT DO NOTHING", project.ID, id).Error
 	})

@@ -1,7 +1,10 @@
 // 浏览器只访问同源地址，Next.js 把请求转发到 Go，Python 的地址由 Go 管理。
 export async function request<T>(path = '', body?: object, method = body ? 'POST' : 'GET', key = ''): Promise<T> {
   const auth = path.startsWith('/auth/')
-  const response = await fetch('/api/v1' + (auth ? '' : '/projects/P-1') + path, {
+  const scoped = !auth && path !== '/projects' && path !== '/inbox'
+  const code = window.location.pathname.match(/^\/w\/W-\d+\/p\/(P-\d+)(?:\/|$)/)?.[1]
+  if (scoped && !code) throw new Error('请先选择项目')
+  const response = await fetch('/api/v1' + (scoped ? '/projects/'+code : '') + path, {
     method, cache: 'no-store', body: JSON.stringify(body),
     headers: {'Content-Type': 'application/json', ...(key && {'Idempotency-Key': key})},
   })

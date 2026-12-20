@@ -1,12 +1,12 @@
 'use client'
 
 import Link from 'next/link'
-import { base, useProject } from '@/components/layout/ProjectLayout'
+import { useProject } from '@/components/layout/ProjectLayout'
 import { useState } from 'react'
 import { Search, Plus, ChevronRight } from 'lucide-react'
 
 export default function RequirementList() {
-  const {project} = useProject()
+  const {base, project} = useProject()
   const [query,setQuery] = useState('')
   const [filter,setFilter] = useState('全部需求')
   const pending = new Set(project.reports.filter(report => ['WAITING','READY'].includes(report.status))

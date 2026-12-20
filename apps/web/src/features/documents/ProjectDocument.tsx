@@ -2,12 +2,12 @@
 
 import { useRef, useState } from 'react'
 import Link from 'next/link'
-import { base, useProject } from '@/components/layout/ProjectLayout'
+import { useProject } from '@/components/layout/ProjectLayout'
 import { request } from '@/lib/api/client'
 import type { ProjectDocument as DocumentData } from '@/types/api'
 
 export default function ProjectDocument() {
-  const {project,run,busy} = useProject()
+  const {base, project,run,busy} = useProject()
   const [selected,setSelected] = useState(0)
   const [draft,setDraft] = useState<DocumentData>()
   const area = useRef<HTMLTextAreaElement>(null)

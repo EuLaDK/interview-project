@@ -1,20 +1,24 @@
 'use client'
 
 import Link from 'next/link'
-import { base, useProject } from '@/components/layout/ProjectLayout'
+import { useSearchParams } from 'next/navigation'
+import { useProject } from '@/components/layout/ProjectLayout'
 import GroupReview from '@/features/approvals/GroupReview'
+import ReturnProposal from '@/features/approvals/ReturnProposal'
 import QuestionPanel from './QuestionPanel'
 import ChangeProposal from './ChangeProposal'
 
-const labels = {QUEUED:'等待分析', RUNNING:'分析中', FAILED:'分析失败', WAITING:'待核实', READY:'待审批', APPLIED:'已发布', STALE:'已失效'}
+export const labels = {QUEUED:'等待分析', RUNNING:'分析中', FAILED:'分析失败', WAITING:'待核实', READY:'待审批', APPLIED:'已发布', STALE:'已失效', REJECTED:'已退回'}
 
 export default function ImpactReport({analysisId}: {analysisId: string}) {
-  const {project} = useProject()
+  const {base, project} = useProject()
   const reports = [...project.reports].reverse()
   const report = reports.find(item => item.id === analysisId)
+  const query = useSearchParams()
+  const target = report?.requirementId || query.get('target') || undefined
   return <><h1>影响分析</h1><div className="columns">
     <section>
-      <ChangeProposal key={report?.id || 'new'} initial={report?.proposedDescription || '新发邀请链接有效期为 24 小时。'}/>
+      <ChangeProposal key={report?.id || target || 'new'} target={target} initial={report?.proposedDescription}/>
       {reports.length > 0 && <h2>分析记录</h2>}
       {reports.map(item => <Link key={item.id} href={base+'/analyses/'+item.id} aria-current={report?.id === item.id ? 'page' : undefined}>
         {item.id} · {labels[item.status]}
@@ -27,13 +31,20 @@ export default function ImpactReport({analysisId}: {analysisId: string}) {
         {['QUEUED','RUNNING'].includes(report.status) && <p role="status">正在核对影响范围，可以关闭页面，稍后从分析记录继续查看。</p>}
         {report.status === 'FAILED' && <p role="alert">{report.error} 可使用左侧提案重新提交分析。</p>}
         {report.findings.map(item => <article key={item.sourceId}>
-          <small className={item.kind}>{item.kind === 'CONFLICT' ? '明确冲突' : item.kind === 'UNCERTAIN' ? '待核实' : '已澄清'}</small>
-          <p>{item.reason}</p><details><summary>原文 · {item.sourceId} v{item.sourceVersion}</summary><p>{item.quote}</p>
+          <small className={item.kind}>{item.kind === 'REFERENCE' ? '关联引用' : item.kind === 'CONFLICT' ? '明确冲突' : item.kind === 'UNCERTAIN' ? '待核实' : '已澄清'}</small>
+          <p>{item.reason}</p>
+          {item.decision && <p>处理决定 · {item.reviewer} · {item.decision}</p>}
+          <details><summary>原文 · {item.sourceId} v{item.sourceVersion}</summary><p>{item.quote}</p>
             <Link href={`${base}/requirements/${item.sourceId}?version=${item.sourceVersion}`}>打开该修订版 →</Link>
           </details>
         </article>)}
         {report.status === 'WAITING' && <QuestionPanel report={report}/>}
-        {['READY','APPLIED'].includes(report.status) && <GroupReview report={report}/>}
+        {report.status === 'REJECTED' && <article>
+          <b>{report.returnedBy} 已退回</b><p>{report.returnReason}</p>
+          <Link href={`${base}/requirements/${report.requirementId}`}>查看需求并修改</Link>
+        </article>}
+        {['READY','APPLIED','REJECTED'].includes(report.status) && <GroupReview report={report}/>}
+        {['READY','WAITING'].includes(report.status) && <ReturnProposal key={report.id} report={report}/>}
         {report.status === 'STALE' && <p role="alert">其他变更已生效，此报告不能再发布。请对照左侧当前版本。</p>}
       </>}
     </section>

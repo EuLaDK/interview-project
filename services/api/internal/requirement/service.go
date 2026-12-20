@@ -19,7 +19,7 @@ func Draft(ctx *gin.Context, data *project.Project) project.Card {
 	id := ctx.Param("id")
 	card := data.Cards[id]
 	if id == "" {
-		card = project.Card{ID: ctx.GetString("draftCode"), Status: "DRAFT", Criteria: []string{}}
+		card = project.Card{Status: "DRAFT", Criteria: []string{}}
 		ctx.Status(201)
 	} else {
 		if card.Status != "DRAFT" {
@@ -54,6 +54,5 @@ func Draft(ctx *gin.Context, data *project.Project) project.Card {
 		}
 	}
 	card.Version++
-	data.Cards[card.ID] = card
 	return card
 }
