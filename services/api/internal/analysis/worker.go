@@ -1,0 +1,130 @@
+package analysis
+
+import (
+	"context"
+	"errors"
+	"gorm.io/gorm"
+	"log"
+	"strings"
+	"time"
+	"traceplan/api/internal/platform/aiclient"
+	"traceplan/api/internal/platform/httpapi"
+	"traceplan/api/internal/project"
+	"traceplan/api/internal/requirement"
+)
+
+func analyze(report *project.Report, cards map[string]project.Card) error {
+	card := cards[report.Requirement]
+	sources := map[string]string{}
+	for id, item := range cards {
+		if item.Status == "CONFIRMED" && id != card.ID {
+			sources[id] = item.Description
+		}
+	}
+	findings, err := aiclient.Analyze(report.Proposal, sources)
+	if err != nil {
+		return err
+	}
+	group := project.Group{ID: "G-1", Version: 1, Status: "READY", Blocked: []string{}, Changes: []project.Change{{ID: card.ID, Base: card.Version, Before: card.Description, After: report.Proposal}}}
+	// 模拟场景有三条已知关联。每核对一条就从表中删除，防止重复引用冒充完整结果。
+	kinds := map[string]string{"REQ-012": "CONFLICT", "REQ-015": "CONFLICT", "REQ-018": "UNCERTAIN"}
+	for _, code := range []string{"REQ-015", "REQ-018"} {
+		if strings.Contains(cards[code].Description, "新链接") {
+			kinds[code] = "CLARIFIED"
+		}
+	}
+	for index := range findings {
+		item := &findings[index]
+		source := cards[item.Source]
+		if kinds[item.Source] == "" || item.Kind != kinds[item.Source] || item.Quote != source.Description || !httpapi.Valid(item.After, 12000) || !httpapi.Valid(item.Reason, 12000) {
+			return errors.New("分析引用与原文不符")
+		}
+		delete(kinds, item.Source)
+		item.Version = source.Version
+		// 已确认的换链规则保留为依据，不创建内容完全相同的新修订版。
+		if item.Kind == "CLARIFIED" {
+			continue
+		}
+		if item.Kind == "UNCERTAIN" {
+			item.Question = "Q-018"
+			group.Blocked = append(group.Blocked, item.Question)
+			group.Status = "BLOCKED"
+		}
+		group.Changes = append(group.Changes, project.Change{ID: source.ID, Base: source.Version, Before: source.Description, After: item.After})
+	}
+	report.Findings = findings
+	report.Groups = []project.Group{group}
+	report.Status = "READY"
+	if len(group.Blocked) > 0 {
+		report.Status = "WAITING"
+	}
+	return nil
+}
+
+// 领取和写回各使用一次短事务。调用 Python 期间不持有数据库锁。
+func ProcessNext(db *gorm.DB) (bool, error) {
+	var id string
+	result := db.Raw(`WITH next AS (
+   SELECT id FROM app.analyses WHERE project_id=? AND (report->>'status'='QUEUED' OR
+     (report->>'status'='RUNNING' AND claimed_at < now()-interval '30 seconds'))
+   ORDER BY id LIMIT 1 FOR UPDATE SKIP LOCKED
+ ) UPDATE app.analyses AS job SET claimed_at=now(),report=jsonb_set(report,'{status}','"RUNNING"')
+ FROM next WHERE job.id=next.id AND job.project_id=? RETURNING 'A-'||job.id::text`, project.ID, project.ID).Scan(&id)
+	if result.Error != nil || result.RowsAffected == 0 {
+		return false, result.Error
+	}
+	report, err := Find(db, id, false)
+	if err != nil {
+		return true, err
+	}
+	cards, err := requirement.Cards(db)
+	if err != nil {
+		return true, err
+	}
+	if cards[report.Requirement].Version != report.Base {
+		report.Status = "STALE"
+	} else if err := analyze(report, cards); err != nil {
+		report.Status = "FAILED"
+		report.Error = err.Error()
+	}
+	return true, db.Transaction(func(tx *gorm.DB) error {
+		// 并发审批可能已经使提案失效，旧的分析结果不能覆盖新的状态。
+		current, err := Find(tx, id, true)
+		if err != nil {
+			return err
+		}
+		if current.Status != "RUNNING" || current.Version != report.Version {
+			return nil
+		}
+		if report.Status == "WAITING" || report.Status == "READY" {
+			fresh, err := requirement.Cards(tx)
+			if err != nil {
+				return err
+			}
+			for _, change := range report.Groups[0].Changes {
+				if fresh[change.ID].Version != change.Base {
+					report.Status = "STALE"
+					report.Groups[0].Status = "STALE"
+					break
+				}
+			}
+		}
+		return Save(tx, report)
+	})
+}
+
+// 本地 API 进程启动一个消费循环，重启后也会继续领取未完成的任务。
+func Work(ctx context.Context, db *gorm.DB) {
+	ticker := time.NewTicker(time.Second)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			if _, err := ProcessNext(db.WithContext(ctx)); err != nil {
+				log.Printf("领取分析任务失败: %v", err)
+			}
+		}
+	}
+}

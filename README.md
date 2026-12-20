@@ -2,7 +2,15 @@
 
 **一条需求改了，哪些地方会跟着变？** 循迹帮助独立开发者和小团队找出受影响的需求、任务和历史决策。使用者能查看依据，分组批准修改，并通过代码与测试记录验收交付。
 
-项目暂名「循迹」。本仓库目前保存产品与工程设计、依赖清单和独立的验收样本。当前优先开发 Web、Go 和 AI 服务。桌面端与移动端已初始化，暂时只展示规划占位页。
+当前可运行本地 Web 演示。Next.js 展示项目，Go 负责账号、权限和 PostgreSQL 事务，Python 用本地规则分析邀请链接变更。无需 DeepSeek 密钥。
+
+## 在 Windows 上运行
+
+已配置本地环境后，在仓库根目录的 PowerShell 运行 `./scripts/start-local.ps1`，打开 [循迹](http://127.0.0.1:3000)。脚本会跳过正在运行的服务。首次使用请注册，首个账号成为示例项目负责人。其他账号注册后，由负责人在「项目设置」中按邮箱授权。
+
+从「项目概览」进入「分析变更影响」，提交默认的 24 小时提案。确认重发规则后预览四条差异，再批准发布。到「决策记录」查看审批依据，或打开「AI 助手」询问为什么不能重发原链接。
+
+换电脑时先看 [本地运行与三端代码导读](docs/本地运行与三端代码导读.md)。里面包含安装步骤、数据库初始化、请求流程和可回滚测试。
 
 ## 后续客户端计划
 
@@ -36,12 +44,10 @@
 
 ## 依赖与练习边界
 
-| 目录 | 已安装的主要开发库 | 留给开发者的工作 |
+| 目录 | 技术栈 | 本地演示范围 |
 |---|---|---|
-| [apps/web](apps/web/package.json) | pnpm 管理 Next.js、React、TypeScript、Tailwind CSS、Tiptap、React Flow、Lucide | 框架初始化、路由、组件、样式和 API 调用 |
-| [services/api](services/api/go.mod) | Go Modules 管理 Gin、GORM、PostgreSQL 驱动、AMQP、JWT、OAuth2 和密码学工具 | 编写入口、依赖装配、鉴权、事务与队列消费 |
-| [services/ai](services/ai/pyproject.toml) | uv 管理 FastAPI、Pydantic、Uvicorn、LangGraph、SQLAlchemy、Psycopg、pgvector 和 aio-pika | 服务入口、检索、工作流、供应商接入和评测 |
+| [apps/web](apps/web/package.json) | Next.js、React、TypeScript、Tailwind CSS、Lucide | 独立路由、需求编辑、分析、审批、任务、引用、权限和问答 |
+| [services/api](services/api/go.mod) | Gin、GORM、PostgreSQL、bcrypt | 会话、项目角色、需求快照、后台任务、发布事务和幂等回执 |
+| [services/ai](services/ai/pyproject.toml) | FastAPI、Pydantic、Uvicorn | 邀请时限模拟分析、引用原文和重发疑点 |
 
-各应用与服务共用一个本地 Git 仓库，包管理相互独立。Go 暂用模块路径 `traceplan/api`。业务代码开始引用依赖之前，运行 `go mod tidy` 会清掉尚未使用的模块。
-
-数据库和消息队列只安装了相关客户端库。服务端、数据库扩展、角色、迁移、OAuth、密钥、模型、网络端口和部署方式均待自行配置。第一次提交前请排除依赖目录、虚拟环境和本地密钥。依赖清单与锁文件可以纳入版本管理。
+当前限于本机的 W-1 / P-1 演示。多工作空间、单资料授权、真实模型、向量索引、RabbitMQ、GitHub 集成与交付验收仍属于设计计划。请勿将本地服务直接暴露在公网。

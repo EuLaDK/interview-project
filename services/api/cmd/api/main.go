@@ -2,44 +2,81 @@ package main
 
 import (
 	"context"
-	"fmt"
+	"database/sql"
 	"log"
 	"net/http"
-	"os"
 	"time"
-	"traceplan/api/internal/platform/database"
 
 	"github.com/gin-gonic/gin"
+	"gorm.io/gorm"
+	"traceplan/api/internal/analysis"
+	"traceplan/api/internal/approval"
+	"traceplan/api/internal/auth"
+	"traceplan/api/internal/document"
+	"traceplan/api/internal/middleware"
+	"traceplan/api/internal/permission"
+	"traceplan/api/internal/platform/config"
+	"traceplan/api/internal/platform/database"
+	"traceplan/api/internal/platform/httpapi"
+	"traceplan/api/internal/project"
+	"traceplan/api/internal/requirement"
+	"traceplan/api/internal/task"
 )
 
-func main() {
-	dsh := os.Getenv("DATABASE_URL")
-	if dsh == "" {
-		fmt.Println("请配置数据库")
-		return
-	}
-
-	db, err := database.NewPostgres(context.Background(), dsh)
-	if err != nil {
-		log.Fatalf("connect db failed: %v", err)
-	}
-
+func routes(db *gorm.DB) *gin.Engine {
 	router := gin.Default()
-	router.GET("/health", func(c *gin.Context) {
+	router.GET("/health", func(ctx *gin.Context) {
 		var count int64
-		if err := db.WithContext(c.Request.Context()).Table("app.projects").Count(&count).Error; err != nil {
-			c.JSON(http.StatusInternalServerError, gin.H{"ok": false, "error": err.Error()})
-			return
+		if !httpapi.DatabaseError(ctx, db.WithContext(ctx.Request.Context()).Table("app.projects").Count(&count).Error) {
+			ctx.JSON(200, gin.H{"ok": true, "projects": count})
 		}
-		c.JSON(http.StatusOK, gin.H{"ok": true, "projects": count})
 	})
+	auth.Register(router, db)
+	api := router.Group("/api/v1/projects/P-1", middleware.Session(db))
+	permission.Register(api, db)
+	requirement.Register(api, db)
+	analysis.Register(api, db)
+	approval.Register(api, db)
+	task.Register(api, db)
+	document.Register(api, db)
+	api.GET("", func(ctx *gin.Context) {
+		var data project.Project
+		data.Email = ctx.GetString("email")
+		data.Role = ctx.GetString("role")
+		// 可重复读保证各次查询看到同一时刻的数据，避免页面混用发布前后的版本。
+		err := db.WithContext(ctx.Request.Context()).Transaction(func(tx *gorm.DB) error {
+			var err error
+			if data.Cards, err = requirement.Cards(tx); err != nil {
+				return err
+			}
+			if data.History, err = requirement.History(tx); err != nil {
+				return err
+			}
+			if data.Reports, err = analysis.List(tx); err != nil {
+				return err
+			}
+			if data.Tasks, err = task.List(tx); err != nil {
+				return err
+			}
+			if data.Documents, err = document.List(tx); err != nil {
+				return err
+			}
+			return tx.Raw(`SELECT u.email FROM app.users u JOIN app.project_members m ON u.id=m.user_id WHERE m.project_id=? AND m.role<>'Viewer' ORDER BY email`, project.ID).Scan(&data.Members).Error
+		}, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
+		if !httpapi.DatabaseError(ctx, err) {
+			ctx.JSON(200, data)
+		}
+	})
+	return router
+}
 
-	s := &http.Server{
-		Addr:           ":8080",
-		Handler:        router,
-		ReadTimeout:    10 * time.Second,
-		WriteTimeout:   10 * time.Second,
-		MaxHeaderBytes: 1 << 20,
+func main() {
+	db, err := database.NewPostgres(context.Background(), config.DatabaseURL())
+	if err != nil {
+		log.Fatal("连接数据库失败，请检查 DATABASE_URL 和 PostgreSQL 服务")
 	}
-	s.ListenAndServe()
+	go analysis.Work(context.Background(), db)
+	// 本机开发只监听回环地址，不向局域网开放数据库操作接口。
+	server := http.Server{Addr: "127.0.0.1:8080", Handler: routes(db), ReadTimeout: 10 * time.Second, WriteTimeout: 15 * time.Second, MaxHeaderBytes: 1 << 20}
+	log.Fatal(server.ListenAndServe())
 }
