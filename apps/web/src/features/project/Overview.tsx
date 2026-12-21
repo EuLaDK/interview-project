@@ -32,7 +32,7 @@ export default function Overview() {
       <small>TracePlan Web · {tasks.length ? progress === 100 ? '开发完成' : '进行中' : '需求规划'}</small>
       <h2>{project.name}</h2>
       <div className="row">{finished} / {tasks.length} 项任务完成<b className="push">{progress}%</b></div>
-      <progress aria-label="任务完成进度" max={100} value={progress}/>
+      <progress className="task-progress" aria-label="任务完成进度" max={100} value={progress}/>
     </section>
     <div className="columns overview">
       <div className="stack">

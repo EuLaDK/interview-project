@@ -1,4 +1,5 @@
 $ErrorActionPreference = 'Stop'
+$ProgressPreference = 'SilentlyContinue'
 $root = Split-Path -Parent $PSScriptRoot
 $api = Join-Path $root 'services/api'
 $ai = Join-Path $root 'services/ai'
@@ -29,7 +30,7 @@ if (!(Test-TracePlanService 'http://127.0.0.1:8080/health')) {
     } finally { Pop-Location }
 }
 if (!(Test-TracePlanService 'http://127.0.0.1:3000/login')) {
-    Start-Process -FilePath (Get-Command node.exe).Source -WorkingDirectory $web -ArgumentList 'node_modules/next/dist/bin/next','dev','-H','127.0.0.1' -WindowStyle Hidden -RedirectStandardError (Join-Path $web 'server.log')
+    Start-Process -FilePath (Get-Command node.exe).Source -WorkingDirectory $web -ArgumentList 'node_modules/next/dist/bin/next','dev','-H','0.0.0.0' -WindowStyle Hidden -RedirectStandardError (Join-Path $web 'server.log')
 }
 foreach ($url in @('http://127.0.0.1:8000/health','http://127.0.0.1:8080/health','http://127.0.0.1:3000/login')) {
     for ($attempt=0; $attempt -lt 15; $attempt++) {
@@ -38,4 +39,5 @@ foreach ($url in @('http://127.0.0.1:8000/health','http://127.0.0.1:8080/health'
     }
     if ($attempt -eq 15) { throw "Service unavailable at $url. Check server.log." }
 }
-Write-Output 'TracePlan http://127.0.0.1:3000'
+Write-Output 'Local:   http://127.0.0.1:3000'
+Write-Output 'Network: http://10.16.30.130:3000'
