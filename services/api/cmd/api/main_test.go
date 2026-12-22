@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http/httptest"
 	"os"
 	"strings"
@@ -10,6 +11,7 @@ import (
 	"traceplan/api/internal/analysis"
 	"traceplan/api/internal/platform/database"
 	"traceplan/api/internal/project"
+	"traceplan/api/internal/requirement"
 )
 
 func TestLocalWorkflow(t *testing.T) {
@@ -112,7 +114,18 @@ func TestLocalWorkflow(t *testing.T) {
 	if seed.Error != nil || seed.RowsAffected != 1 {
 		t.Fatalf("没有准备好快照冲突 %v", seed.Error)
 	}
+	countEvents := func() int {
+		var n int
+		if err := tx.Raw("SELECT count(*) FROM app.outbox WHERE project_id=?", project.ID).Scan(&n).Error; err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	initialEvents := countEvents()
 	call("POST", approve, `{"expectedVersion":2}`, 500)
+	if countEvents() != initialEvents {
+		t.Fatal("回滚后残留索引事件")
+	}
 	rolledBack := read()
 	if rolledBack.Cards["REQ-008"].Version != 3 || rolledBack.Cards["REQ-012"].Version != 1 || len(rolledBack.Tasks) != 0 || len(rolledBack.History) != len(data.History) {
 		t.Fatal("发布中途失败，当前版本、历史或任务出现部分写入")
@@ -130,6 +143,38 @@ func TestLocalWorkflow(t *testing.T) {
 	data = read()
 	if data.Cards["REQ-008"].Version != 4 || len(data.Tasks) != 4 || data.Cards["REQ-022"].Version != 1 {
 		t.Fatal("整组发布或幂等检查失败")
+	}
+	if countEvents() != initialEvents+4 {
+		t.Fatal("重复审批产生了额外事件")
+	}
+	// 将测试事件排到最前，只在回滚事务内模拟一次断线和恢复，不向真实索引写入测试数据。
+	if err := tx.Exec("UPDATE app.outbox SET next_attempt='-infinity' WHERE project_id=? AND code='REQ-008' AND version=4", project.ID).Error; err != nil {
+		t.Fatal(err)
+	}
+	offline := errors.New("模拟索引离线")
+	var failed requirement.IndexEvent
+	ok, err := requirement.DispatchIndex(tx, func(_ context.Context, event requirement.IndexEvent) error { failed = event; return offline })
+	if !ok || !errors.Is(err, offline) || failed.Code != "REQ-008" || failed.Version != 4 {
+		t.Fatalf("投递失败处理错误 %v %+v", err, failed)
+	}
+	if !strings.Contains(string(call("GET", "/index-status", "", 200)), "BACKOFF") {
+		t.Fatal("未显示退避中的索引")
+	}
+	call("POST", "/index-status/REQ-008/retry", `{"version":3}`, 409)
+	call("POST", "/index-status/REQ-008/retry", `{"version":4}`, 202)
+	call("POST", "/index-status/REQ-008/retry", `{"version":4}`, 409)
+	result := tx.Exec("UPDATE app.outbox SET next_attempt='-infinity' WHERE id=? AND sent_at IS NULL AND lease_until IS NULL AND next_attempt<=now()", failed.ID)
+	if result.Error != nil || result.RowsAffected != 1 {
+		t.Fatal("失败后未安排重试")
+	}
+	ok, err = requirement.DispatchIndex(tx, func(_ context.Context, event requirement.IndexEvent) error {
+		if event.ID != failed.ID || event.Attempts != 2 {
+			t.Fatal("重试未复用原事件")
+		}
+		return nil
+	})
+	if err != nil || !ok {
+		t.Fatalf("索引恢复失败 %v", err)
 	}
 	call("POST", "/requirements/REQ-008/analyses", `{"expectedVersion":4,"proposedDescription":"不支持的提案"}`, 202)
 	if _, err := analysis.ProcessNext(tx); err != nil {

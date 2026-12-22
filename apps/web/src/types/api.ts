@@ -1,6 +1,11 @@
 import type { Card } from "@/features/requirements/types";
 
 export type Report = {
+  previousReport?: string;
+  reusedSources: number;
+  checkedSources: number;
+  baseVersion: number;
+  knowledgeRevision: number;
   requirementId: string;
   id: string;
   version: number;
@@ -42,6 +47,10 @@ export type Report = {
 };
 
 export type Task = {
+  iteration: string;
+  targetRelease: string;
+  dependsOn: number[];
+  planned: boolean;
   id: number;
   title: string;
   code: string;
@@ -54,6 +63,9 @@ export type Task = {
 };
 
 export type ProjectDocument = {
+  visibility: "PROJECT" | "MANAGERS" | "PRIVATE" | "SELECTED";
+  readers: string[];
+  manage: boolean;
   id: number;
   title: string;
   body: string;

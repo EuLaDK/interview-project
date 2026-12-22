@@ -2,8 +2,10 @@ import { Sparkles, X } from "lucide-react";
 import Link from "next/link";
 import { useRef, useState } from "react";
 import { useProject } from "@/components/layout/ProjectLayout";
+import { type Hit, sourceLink } from "@/features/requirements/KnowledgeSearch";
 import { request } from "@/lib/api/client";
 import type { Project } from "@/types/api";
+import ConversationHistory, { SaveConversation } from "./ConversationHistory";
 
 const examples = [
   "为什么不能重发原链接？",
@@ -37,12 +39,8 @@ function answer(question: string, project: Project, base: string) {
         <Link href={base + "/tasks"}>查看任务看板 →</Link>
       </>
     );
-  if (!base.endsWith("/P-1"))
-    return <p>本项目的本地助手目前支持查询任务进度。</p>;
-  if (!/邀请|重发|过期|有效|链接|提醒|冲突/.test(question))
-    return (
-      <p>本地模拟支持邀请有效期、重发规则和任务进度。可以试试上面的问题。</p>
-    );
+  if (!base.endsWith("/P-1") || !/邀请|重发|过期|有效|链接|提醒/.test(question))
+    return null;
   const resend = report?.findings.find((item) => item.sourceId === "REQ-015");
   return (
     <>
@@ -82,30 +80,96 @@ export default function AssistantPanel() {
   const [question, setQuestion] = useState("");
   const [response, setResponse] = useState<React.ReactNode>();
   const [loading, setLoading] = useState(false);
+  const [audience, setAudience] = useState("personal");
+  const [addresses, setAddresses] = useState("");
+  const turn = useRef(0);
+  const [session, setSession] = useState(0);
   const { base, project } = useProject();
   async function ask(text: string) {
     if (!text.trim()) return;
+    const current = ++turn.current;
     setQuestion(text);
     setLoading(true);
     setResponse(null);
     try {
       // 每次提问重新核对当前权限和已发布版本，避免引用页面缓存的旧报告。
-      setResponse(answer(text, await request<Project>(), base));
+      let result =
+        audience === "personal"
+          ? answer(text, await request<Project>(), base)
+          : null;
+      if (!result) {
+        // 没有模型时直接摘录原文。检索相关度不能代表已确认的结论。
+        const recipients =
+          audience === "selected"
+            ? addresses.split(/[,，]/).map((email) => email.trim())
+            : [];
+        const found = await request<Hit[]>("/search", {
+          q: text,
+          audience,
+          recipients,
+        });
+        result = found.length ? (
+          <>
+            <p>
+              {audience === "project"
+                ? "全体项目成员可见的原文"
+                : audience === "selected"
+                  ? "指定成员共同可见的原文"
+                  : audience === "supplement"
+                    ? "私人补充 · 仅你可见"
+                    : "当前可见资料中的相关原文"}
+            </p>
+            {found.slice(0, 3).map((hit) => (
+              <div key={hit.code}>
+                <Link href={sourceLink(base, hit)}>
+                  {hit.code} · v{hit.version} · {hit.title}
+                </Link>
+                <p>{hit.quote}</p>
+              </div>
+            ))}
+            <SaveConversation
+              recipients={recipients}
+              question={text}
+              audience={audience}
+              hits={found.slice(0, 3)}
+            />
+          </>
+        ) : (
+          <p>没有找到相关资料，请试试编号或关键词。</p>
+        );
+      }
+      if (current === turn.current) setResponse(result);
     } catch (error) {
-      setResponse(<p role="alert">{(error as Error).message}</p>);
+      if (current === turn.current)
+        setResponse(<p role="alert">{(error as Error).message}</p>);
     } finally {
       setLoading(false);
     }
   }
   return (
     <>
-      <button onClick={() => dialog.current?.showModal()}>
+      <button type="button" onClick={() => dialog.current?.showModal()}>
         <Sparkles size={16} />
         AI 助手
       </button>
       <dialog
         ref={dialog}
+        onClose={() => {
+          turn.current++;
+          setSession((n) => n + 1);
+          setResponse(null);
+          setQuestion("");
+          setAudience("personal");
+          setAddresses("");
+        }}
         aria-labelledby="assistant-title"
+        onKeyDown={(event) => {
+          if (
+            event.key === "Enter" &&
+            event.target instanceof HTMLAnchorElement
+          )
+            dialog.current?.close();
+        }}
         onClick={(event) => {
           if ((event.target as Element).closest("a")) dialog.current?.close();
         }}
@@ -113,6 +177,7 @@ export default function AssistantPanel() {
         <div className="row">
           <h2 id="assistant-title">循迹助手</h2>
           <button
+            type="button"
             className="push"
             aria-label="关闭助手"
             onClick={() => dialog.current?.close()}
@@ -121,8 +186,44 @@ export default function AssistantPanel() {
           </button>
         </div>
         <p>{project.email} · 本地模拟，仅使用本项目可见记录</p>
+        <label>
+          回答依据
+          <select
+            value={audience}
+            disabled={loading}
+            onChange={(e) => {
+              setResponse(null);
+              setAudience(e.target.value);
+            }}
+          >
+            <option value="personal">我能查看的全部资料</option>
+            <option value="project">项目共同可见资料</option>
+            <option value="selected">指定成员共同可见资料</option>
+            <option value="supplement">私人补充 · 仅受限文档</option>
+          </select>
+        </label>
+        {audience === "selected" && (
+          <label>
+            成员邮箱（逗号分隔，不含自己）
+            <input
+              disabled={loading}
+              value={addresses}
+              onChange={(e) => {
+                setResponse(null);
+                setAddresses(e.target.value);
+              }}
+            />
+          </label>
+        )}
+        <small>切换范围会清空上次回答。提问不会自动发送给其他成员。</small>
+        <ConversationHistory key={session + audience} audience={audience} />
         {(base.endsWith("/P-1") ? examples : examples.slice(2)).map((text) => (
-          <button disabled={loading} key={text} onClick={() => ask(text)}>
+          <button
+            type="button"
+            disabled={loading}
+            key={text}
+            onClick={() => ask(text)}
+          >
             {text}
           </button>
         ))}
@@ -136,11 +237,12 @@ export default function AssistantPanel() {
             向项目提问
             <input
               required
+              maxLength={300}
               value={question}
               onChange={(event) => setQuestion(event.target.value)}
             />
           </label>
-          <button className="primary" disabled={loading}>
+          <button type="submit" className="primary" disabled={loading}>
             提问
           </button>
         </form>

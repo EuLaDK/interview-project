@@ -1,6 +1,7 @@
 import { useProject } from "@/components/layout/ProjectLayout";
 import { request } from "@/lib/api/client";
 import type { Task } from "@/types/api";
+import ScheduleFields from "./ScheduleFields";
 
 export const stages = ["待处理", "进行中", "已完成"];
 
@@ -8,6 +9,9 @@ export function saveTask(task: Task) {
   const { id, version, title, code, assignee, dueDate, status, priority } =
     task;
   const body = {
+    iteration: task.iteration,
+    targetRelease: task.targetRelease,
+    dependsOn: task.dependsOn,
     title,
     code,
     assignee,
@@ -37,8 +41,15 @@ export default function TaskEditor({
       <form
         onSubmit={async (event) => {
           event.preventDefault();
-          const values = Object.fromEntries(new FormData(event.currentTarget));
-          const saved = await run(() => saveTask({ ...task, ...values }));
+          const data = new FormData(event.currentTarget);
+          const values = Object.fromEntries(data);
+          const saved = await run(() =>
+            saveTask({
+              ...task,
+              ...values,
+              dependsOn: data.getAll("dependsOn").map(Number),
+            }),
+          );
           if (saved) close();
         }}
       >
@@ -93,8 +104,26 @@ export default function TaskEditor({
             ))}
           </select>
         </label>
+        <ScheduleFields task={task} />
+        <fieldset>
+          <legend>前置任务（可多选）</legend>
+          {project.tasks
+            .filter((item) => item.id !== task.id)
+            .map((item) => (
+              <label key={item.id} className="row">
+                <input
+                  type="checkbox"
+                  name="dependsOn"
+                  value={item.id}
+                  defaultChecked={task.dependsOn.includes(item.id)}
+                />
+                T-{item.id} · {item.title} · {item.status}
+              </label>
+            ))}
+          <small>全部前置任务完成后才能开始或完成此任务。</small>
+        </fieldset>
         <div className="row">
-          <button className="primary" disabled={busy}>
+          <button type="submit" className="primary" disabled={busy}>
             {task.id ? "保存修改" : "创建任务"}
           </button>
           <button type="button" onClick={close}>

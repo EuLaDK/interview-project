@@ -1,7 +1,12 @@
 import { useEffect, useState } from "react";
 import { request } from "@/lib/api/client";
 
-const categories = { TASK: "我的任务", WAITING: "待我决策", READY: "待我审批" };
+const categories = {
+  TASK: "我的任务",
+  WAITING: "待我决策",
+  READY: "待我审批",
+  CI: "CI 失败",
+};
 type Item = {
   workspace: string;
   project: string;
@@ -10,6 +15,8 @@ type Item = {
   id: string;
   title: string;
   detail: string;
+  source: string;
+  criterion: number;
 };
 
 export default function Inbox() {
@@ -18,14 +25,21 @@ export default function Inbox() {
   const [kind, setKind] = useState<Item["kind"]>("TASK");
   useEffect(() => {
     let active = true;
-    request<Item[]>("/inbox")
-      .then((data) => {
-        if (active) setItems(data);
-      })
-      .catch((error) => {
-        if (active) setError(error.message);
-      });
+    const refresh = () =>
+      request<Item[]>("/inbox")
+        .then((data) => {
+          if (active) {
+            setError("");
+            setItems(data);
+          }
+        })
+        .catch((error) => {
+          if (active) setError(error.message);
+        });
+    refresh();
+    window.addEventListener("focus", refresh);
     return () => {
+      window.removeEventListener("focus", refresh);
       active = false;
     };
   }, []);
@@ -38,6 +52,7 @@ export default function Inbox() {
       <div className="filters">
         {(Object.keys(categories) as Item["kind"][]).map((key) => (
           <button
+            type="button"
             key={key}
             aria-pressed={kind === key}
             onClick={() => setKind(key)}
@@ -51,9 +66,17 @@ export default function Inbox() {
       {selected.map((item) => {
         const base = `/w/${item.workspace}/p/${item.project}`;
         const path =
-          kind === "TASK" ? `/tasks#task-${item.id}` : `/analyses/${item.id}`;
+          kind === "TASK"
+            ? `/tasks#task-${item.id}`
+            : kind === "CI"
+              ? `/acceptance?source=${encodeURIComponent(item.source)}#criterion-${item.criterion}`
+              : `/analyses/${item.id}`;
         return (
-          <a key={base + path} href={base + path} className="inbox-item">
+          <a
+            key={base + path + item.id}
+            href={base + path}
+            className="inbox-item"
+          >
             <b>{item.title}</b>
             <span>
               {item.name} · {item.project} · {item.detail}

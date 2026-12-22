@@ -18,6 +18,374 @@ tags:
 security:
   - userToken: []
 paths:
+  /inbox:
+    get:
+      operationId: listInbox
+      summary: 本人任务、待决策、待审批和每个 PR 最新失败的 CI
+      responses:
+        '200':
+          description: 仅返回当前仍然可读的跨项目待办
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: object
+                  properties:
+                    kind: { enum: [TASK, WAITING, READY, CI] }
+                    workspace: { type: string }
+                    project: { type: string }
+                    id: { type: string }
+                    name: { type: string }
+                    title: { type: string }
+                    detail: { type: string }
+                    source: { type: string }
+                    criterion: { type: integer }
+  /projects/{projectId}/analyses/{report}/recheck:
+    parameters:
+      - $ref: '#/components/parameters/ProjectId'
+      - { in: path, name: report, required: true, schema: { type: string } }
+    post:
+      operationId: recheckAnalysis
+      summary: 基于原提案重新分析，保留原报告并按原报告去重
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [expectedVersion]
+              properties:
+                expectedVersion: { type: integer }
+      responses:
+        '202': { description: 返回新报告或已存在的复核报告编号 }
+        '409': { description: 目标已改版或原报告不允许复核 }
+  /projects/{projectId}/conversations:
+    parameters:
+      - $ref: '#/components/parameters/ProjectId'
+    get:
+      operationId: conversationHistory
+      parameters:
+        - { name: audience, in: query, required: true, schema: { enum: [personal, project, supplement, selected] } }
+      responses:
+        '200': { description: 最近 30 条记录，权限或版本失效时隐藏整条内容 }
+    post:
+      operationId: saveConversation
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [question, audience, sources]
+              properties:
+                question: { type: string, maxLength: 300 }
+                audience: { enum: [personal, project, supplement, selected] }
+                recipients: { type: array, items: { type: string, format: email }, description: 指定成员时填写 }
+                confirmed: { type: boolean, description: 发布到项目或指定成员时必须为 true }
+                sources:
+                  type: array
+                  minItems: 1
+                  maxItems: 3
+                  items:
+                    type: object
+                    required: [code, version]
+                    properties:
+                      code: { type: string }
+                      version: { type: integer }
+      responses:
+        '201': { description: 已保存问题和来源修订编号 }
+        '409': { description: 来源版本变化或超出受众权限 }
+  /projects/{projectId}/acceptance:
+    parameters:
+      - $ref: '#/components/parameters/ProjectId'
+    get:
+      operationId: listAcceptance
+      responses:
+        '200': { description: 按事件编号倒序，包含可选的 pullUrl 和 outcome }
+  /projects/{projectId}/requirements/{id}/acceptance:
+    parameters:
+      - $ref: '#/components/parameters/ProjectId'
+      - { in: path, name: id, required: true, schema: { type: string } }
+    post:
+      operationId: recordAcceptance
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [version, kind, note]
+              properties:
+                version: { type: integer, minimum: 1 }
+                criterion: { type: integer, minimum: 0, default: 0 }
+                lastId: { type: integer, default: 0 }
+                kind: { enum: [CODE, TEST, CI, MANUAL, PASS, RETURN] }
+                note: { type: string, maxLength: 4000 }
+                createTask: { type: boolean }
+                pullUrl: { type: string, description: GitHub PR 链接，仅用于记录证据 }
+                outcome: { enum: ['', SUCCESS, FAILURE, UNKNOWN], description: 测试、人工验证或 CI 的结果 }
+      responses:
+        '201': { description: 已追加证据或结论 }
+        '403': { description: 仅 Owner 可通过或退回 }
+        '409': { description: 版本过期或证据不足 }
+  /projects/{projectId}/documents/{id}/versions:
+    parameters:
+      - $ref: '#/components/parameters/ProjectId'
+      - { in: path, name: id, required: true, schema: { type: integer } }
+    get:
+      operationId: listDocumentVersions
+      summary: 仅返回当前文档与历史版本均授权的修订
+      responses:
+        '200': { description: 按版本倒序的标题、正文和版本号 }
+        '404': { description: 当前无权查看或文档不存在 }
+  /projects/{projectId}/documents:
+    parameters:
+      - $ref: '#/components/parameters/ProjectId'
+    post:
+      operationId: createDocument
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/DocumentWrite' }
+      responses:
+        '201': { description: 创建文档并返回 id }
+        '400': { description: 正文、成员或引用无效 }
+        '403': { description: 无权创建该范围的文档 }
+  /projects/{projectId}/documents/{id}:
+    parameters:
+      - $ref: '#/components/parameters/ProjectId'
+      - { in: path, name: id, required: true, schema: { type: integer } }
+    patch:
+      operationId: editDocument
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/DocumentWrite' }
+      responses:
+        '200': { description: 保存文档，变更范围需有管理权 }
+        '403': { description: 无编辑权限 }
+        '404': { description: 无权查看或文档不存在 }
+        '409': { description: 文档版本已变化 }
+  /projects/{projectId}/index-status:
+    parameters:
+      - $ref: '#/components/parameters/ProjectId'
+    get:
+      operationId: getIndexStatus
+      summary: 管理员查看当前正式需求的索引进度
+      responses:
+        '200':
+          description: 各需求当前版本和已确认投递的版本
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: object
+                  properties:
+                    code: { type: string }
+                    version: { type: integer }
+                    indexed: { type: integer }
+                    attempts: { type: integer }
+                    state: { enum: [READY, RUNNING, QUEUED, BACKOFF, MISSING] }
+                    nextAttempt: { type: string, format: date-time }
+        '403': { description: 需要 Owner 或 Admin }
+  /projects/{projectId}/index-status/{code}/retry:
+    parameters:
+      - $ref: '#/components/parameters/ProjectId'
+      - { in: path, name: code, required: true, schema: { type: string } }
+    post:
+      operationId: retryIndex
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [version]
+              properties:
+                version: { type: integer, minimum: 1 }
+      responses:
+        '202': { description: 当前版本已重新排队 }
+        '403': { description: 需要 Owner 或 Admin }
+        '409': { description: 版本变化或当前状态无法重试 }
+  /projects/{projectId}/search:
+    parameters:
+      - $ref: '#/components/parameters/ProjectId'
+    post:
+      operationId: searchPrivateQuery
+      summary: 以请求体传入检索词，避免把提问写入访问日志
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [q]
+              properties:
+                q: { type: string, maxLength: 300 }
+                mode: { enum: [keyword, vector, hybrid] }
+                audience: { enum: [personal, project, supplement, selected] }
+                recipients: { type: array, items: { type: string, format: email } }
+      responses:
+        '200': { description: 与 GET 返回相同的授权检索结果 }
+    get:
+      operationId: searchConfirmed
+      summary: 检索已确认需求和当前用户有权查看的文档，最多返回八条
+      parameters:
+        - { name: q, in: query, required: true, schema: { type: string, maxLength: 300 } }
+        - { name: mode, in: query, schema: { enum: [keyword, vector, hybrid], default: hybrid } }
+        - { name: audience, in: query, schema: { enum: [personal, project, supplement], default: personal }, description: 个人可读全部、项目共同可见或仅个人补充 }
+      responses:
+        '200':
+          description: 按相关度排序，引用指向具体版本
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: object
+                  properties:
+                    code: { type: string }
+                    title: { type: string }
+                    version: { type: integer }
+                    quote: { type: string }
+                    via: { type: string }
+                    score: { type: number }
+        '409': { description: 检索期间资料变化，请重试 }
+        '503': { description: 检索服务暂不可用 }
+  /projects/{projectId}/task-plans:
+    parameters:
+      - $ref: '#/components/parameters/ProjectId'
+    post:
+      operationId: confirmTaskPlan
+      summary: Owner 或 Admin 确认拆分，复用同版本实施任务或创建新的实施任务
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [code, sourceVersion, checks]
+              properties:
+                code: { type: string }
+                sourceVersion: { type: integer, minimum: 1 }
+                rootId: { type: integer, description: 0 表示新建实施任务 }
+                rootVersion: { type: integer }
+                iteration: { type: string, maxLength: 64, description: 新增任务迭代名称 }
+                targetRelease: { type: string, maxLength: 64, description: 新增任务目标发布版本 }
+                implementation: { $ref: '#/components/schemas/PlannedTask' }
+                checks:
+                  type: array
+                  minItems: 1
+                  items: { $ref: '#/components/schemas/PlannedTask' }
+      responses:
+        '201': { description: 已创建，返回 rootId 和新增任务数量 created }
+        '400': { description: 标题或负责人无效 }
+        '403': { description: 无权确认 }
+        '409': { description: 需求未确认、版本变化或已规划 }
+  /projects/{projectId}/tasks:
+    parameters:
+      - $ref: '#/components/parameters/ProjectId'
+    post:
+      operationId: createTask
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/TaskEdit' }
+      responses:
+        '201': { description: 返回任务编号 id }
+        '409': { description: 前置任务未完成 }
+  /projects/{projectId}/tasks/{id}:
+    parameters:
+      - $ref: '#/components/parameters/ProjectId'
+      - { in: path, name: id, required: true, schema: { type: integer } }
+    patch:
+      operationId: updateTask
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/TaskEdit' }
+      responses:
+        '200': { description: 返回任务编号 id }
+        '409': { description: 版本变化或依赖状态冲突 }
+  /projects/{projectId}/interview:
+    parameters:
+      - $ref: '#/components/parameters/ProjectId'
+    get:
+      operationId: myInterview
+      summary: 仅返回当前成员自己的访谈，初始版本为 0
+      responses:
+        '200':
+          description: 私人访谈
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Interview' }
+    put:
+      operationId: saveInterview
+      summary: 按 version 保存私人访谈
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/Interview' }
+      responses:
+        '200':
+          description: 更新后的访谈
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Interview' }
+        '409': { description: 版本过期 }
+  /projects/{projectId}/interview/publish:
+    parameters:
+      - $ref: '#/components/parameters/ProjectId'
+    post:
+      operationId: publishInterview
+      summary: 仅发布核对过的字段，创建需求草稿和项目决策
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [version, confirmed, title, description, criterion, decision]
+              properties:
+                version: { type: integer, minimum: 1 }
+                confirmed: { const: true }
+                title: { type: string, maxLength: 160 }
+                description: { type: string, maxLength: 12000 }
+                criterion: { type: string, maxLength: 12000 }
+                decision: { type: string, maxLength: 12000 }
+      responses:
+        '201':
+          description: 新建的草稿
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Requirement' }
+        '409': { description: 访谈已更新或已发布 }
+  /projects/{projectId}/interview/decisions:
+    parameters:
+      - $ref: '#/components/parameters/ProjectId'
+    get:
+      operationId: interviewDecisions
+      responses:
+        '200':
+          description: 项目成员可见的决策摘要
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: object
+                  properties:
+                    code: { type: string }
+                    decision: { type: string }
+                    author: { type: string }
+                    createdAt: { type: string, format: date-time }
   /projects/{projectId}/requirements:
     parameters:
       - $ref: '#/components/parameters/ProjectId'
@@ -356,6 +724,48 @@ components:
             duplicate:
               value: {code: IDEMPOTENCY_CONFLICT, message: 此键已用于其他请求。}
   schemas:
+    DocumentWrite:
+      type: object
+      required: [title, body]
+      properties:
+        title: { type: string, maxLength: 160 }
+        body: { type: string, maxLength: 50000 }
+        expectedVersion: { type: integer, description: 编辑时必填 }
+        visibility: { enum: [PROJECT, MANAGERS, SELECTED, PRIVATE], description: 新建默认全项目，编辑省略则沿用原范围 }
+        readers: { type: array, items: { type: string, format: email }, uniqueItems: true }
+    PlannedTask:
+      type: object
+      required: [title]
+      properties:
+        title: { type: string, maxLength: 160 }
+        assignee: { type: string }
+    TaskEdit:
+      allOf:
+        - $ref: '#/components/schemas/PlannedTask'
+        - type: object
+          required: [status, priority]
+          properties:
+            status: { enum: [待处理, 进行中, 已完成] }
+            priority: { enum: [高, 中, 低] }
+            code: { type: string }
+            dueDate: { type: string }
+            iteration: { type: string, maxLength: 64 }
+            targetRelease: { type: string, maxLength: 64 }
+            expectedVersion: { type: integer, description: 修改时必填 }
+            dependsOn:
+              type: array
+              description: 当前项目内的前置任务编号，省略保留原依赖，空数组清除
+              uniqueItems: true
+              items: { type: integer, minimum: 1 }
+    Interview:
+      type: object
+      required: [version, goal, rule, test, notes]
+      properties:
+        version: { type: integer, minimum: 0 }
+        goal: { type: string, maxLength: 160 }
+        rule: { type: string, maxLength: 12000 }
+        test: { type: string, maxLength: 12000 }
+        notes: { type: string, maxLength: 12000 }
     Version: {type: integer, minimum: 1}
     Title: {type: string, minLength: 1, maxLength: 160}
     Text: {type: string, minLength: 1, maxLength: 12000}

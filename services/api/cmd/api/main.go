@@ -7,8 +7,6 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/gin-gonic/gin"
-	"gorm.io/gorm"
 	"traceplan/api/internal/analysis"
 	"traceplan/api/internal/approval"
 	"traceplan/api/internal/auth"
@@ -23,10 +21,19 @@ import (
 	"traceplan/api/internal/requirement"
 	"traceplan/api/internal/task"
 	"traceplan/api/internal/workspace"
+
+	"github.com/gin-gonic/gin"
+	"gorm.io/gorm"
 )
 
 func routes(db *gorm.DB) *gin.Engine {
-	router := gin.Default()
+	// 只记录路由模板，避免把旧客户端 URL 中的搜索词、资源编号写入日志。
+	router := gin.New()
+	router.Use(func(c *gin.Context) {
+		start := time.Now()
+		c.Next()
+		log.Printf("%s %s %d %s", c.Request.Method, c.FullPath(), c.Writer.Status(), time.Since(start))
+	}, gin.Recovery())
 	router.GET("/health", func(ctx *gin.Context) {
 		var count int64
 		if !httpapi.DatabaseError(ctx, db.WithContext(ctx.Request.Context()).Table("app.projects").Count(&count).Error) {
@@ -64,7 +71,7 @@ func routes(db *gorm.DB) *gin.Engine {
 			if data.Tasks, err = task.List(tx); err != nil {
 				return err
 			}
-			if data.Documents, err = document.List(tx); err != nil {
+			if data.Documents, err = document.List(tx, ctx.GetString("userID")); err != nil {
 				return err
 			}
 			var metadata struct{ Name, Workspace, WorkspaceName string }
@@ -87,6 +94,7 @@ func main() {
 		log.Fatal("连接数据库失败，请检查 DATABASE_URL 和 PostgreSQL 服务")
 	}
 	go analysis.Work(context.Background(), db)
+	go requirement.IndexWorker(context.Background(), db)
 	// 本机开发只监听回环地址，不向局域网开放数据库操作接口。
 	server := http.Server{Addr: "127.0.0.1:8080", Handler: routes(db), ReadTimeout: 10 * time.Second, WriteTimeout: 15 * time.Second, MaxHeaderBytes: 1 << 20}
 	log.Fatal(server.ListenAndServe())

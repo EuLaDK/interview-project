@@ -7,6 +7,7 @@ import GroupReview from "@/features/approvals/GroupReview";
 import ReturnProposal from "@/features/approvals/ReturnProposal";
 import ChangeProposal from "./ChangeProposal";
 import QuestionPanel from "./QuestionPanel";
+import Recheck from "./Recheck";
 
 export const labels = {
   QUEUED: "等待分析",
@@ -57,6 +58,16 @@ export default function ImpactReport({ analysisId }: { analysisId: string }) {
                 {report.id} · v{report.version} · {labels[report.status]}
               </small>
               <h2>{report.proposedDescription}</h2>
+              <Recheck report={report} />
+              <p>
+                <Link
+                  href={`${base}/requirements/${report.requirementId}?version=${report.baseVersion}`}
+                >
+                  查看提案依据 · {report.requirementId} v{report.baseVersion}
+                </Link>
+                {report.knowledgeRevision > 0 &&
+                  ` · 项目知识版本 ${report.knowledgeRevision}`}
+              </p>
               {["QUEUED", "RUNNING"].includes(report.status) && (
                 <p role="status">
                   正在核对影响范围，可以关闭页面，稍后从分析记录继续查看。
@@ -113,7 +124,7 @@ export default function ImpactReport({ analysisId }: { analysisId: string }) {
               )}
               {report.status === "STALE" && (
                 <p role="alert">
-                  其他变更已生效，此报告不能再发布。请对照左侧当前版本。
+                  需求或项目资料已更新，此报告不能再发布。请对照原版本与左侧当前内容，核对提案后重新提交分析。原审批意见不会自动沿用。
                 </p>
               )}
             </>

@@ -42,7 +42,11 @@ func Save(tx *gorm.DB, card project.Card) error {
 func Publish(tx *gorm.DB, card project.Card) error {
 	previous := card.Status
 	card.Status = "CONFIRMED"
-	return saveRevision(tx, card, previous)
+	if err := saveRevision(tx, card, previous); err != nil {
+		return err
+	}
+	// 不在审批事务里等待索引服务。事务回滚时，待发事件也随快照一起撤销。
+	return tx.Exec("INSERT INTO app.outbox(project_id,code,version) VALUES(?,?,?)", project.Current(tx), card.ID, card.Version).Error
 }
 
 func saveRevision(tx *gorm.DB, card project.Card, previous string) error {

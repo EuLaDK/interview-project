@@ -3,7 +3,13 @@ import { useState } from "react";
 import { useProject } from "@/components/layout/ProjectLayout";
 import type { Card } from "@/features/requirements/types";
 import { request } from "@/lib/api/client";
-import { type AcceptanceEvent, evidenceLabels, result } from "./acceptance";
+import {
+  type AcceptanceEvent,
+  evidenceLabels,
+  outcomes,
+  result,
+  summarize,
+} from "./acceptance";
 
 type Props = {
   card: Card;
@@ -24,17 +30,53 @@ export default function CriterionReview({
   const [kind, setKind] = useState("TEST");
   const [note, setNote] = useState("");
   const status = result(events);
+  const groups = summarize(events);
+  const evidence = !["RETURN", "PASS"].includes(kind);
   return (
-    <article>
+    <article id={`criterion-${index}`}>
       <div className="row">
         <b>第 {index + 1} 项</b>
         <small className="push">{status}</small>
       </div>
       <p>{card.acceptanceCriteria[index]}</p>
+      {groups.length > 0 && (
+        <section>
+          <b>本轮证据 · {groups.filter((g) => g.url).length} 个 PR</b>
+          {groups.map((group) => (
+            <div key={group.url}>
+              {group.url ? (
+                <a href={group.url} target="_blank" rel="noreferrer">
+                  {group.url
+                    .replace("https://github.com/", "")
+                    .replace("/pull/", " #")}
+                </a>
+              ) : (
+                <small>未关联 PR</small>
+              )}
+              <p>
+                {group.entries
+                  .map(
+                    (entry) =>
+                      evidenceLabels[entry.kind] +
+                      (entry.outcome ? " · " + outcomes[entry.outcome] : ""),
+                  )
+                  .join(" / ")}
+              </p>
+            </div>
+          ))}
+        </section>
+      )}
       {events.map((item) => (
         <div key={item.id}>
           <b>{evidenceLabels[item.kind]}</b> · {item.author} ·{" "}
           {new Date(item.createdAt).toLocaleString()}
+          {item.outcome && ` · ${outcomes[item.outcome]}`}
+          {item.pullUrl && (
+            <a href={item.pullUrl} target="_blank" rel="noreferrer">
+              {" "}
+              查看 PR #{item.pullUrl.split("/").at(-1)}
+            </a>
+          )}
           <p>{item.note}</p>
           {!!item.taskId && (
             <Link href={`${base}/tasks#task-${item.taskId}`}>
@@ -47,9 +89,9 @@ export default function CriterionReview({
         <form
           onSubmit={async (event) => {
             event.preventDefault();
-            const createTask = new FormData(event.currentTarget).has(
-              "createTask",
-            );
+            const form = event.currentTarget;
+            const fields = new FormData(form);
+            const createTask = fields.has("createTask");
             const saved = await run(() =>
               request(`/requirements/${card.id}/acceptance`, {
                 version: card.version,
@@ -58,9 +100,15 @@ export default function CriterionReview({
                 kind,
                 note,
                 createTask,
+                pullUrl: fields.get("pullUrl") || "",
+                outcome: fields.get("outcome") || "",
               }),
             );
-            if (saved) setNote("");
+            if (saved) {
+              setNote("");
+              form.reset();
+              setKind("TEST");
+            }
             await reload();
           }}
         >
@@ -83,6 +131,30 @@ export default function CriterionReview({
                 ))}
             </select>
           </label>
+          {evidence && (
+            <label>
+              关联 PR（选填）
+              <input
+                type="url"
+                name="pullUrl"
+                placeholder="https://github.com/组织/仓库/pull/123"
+              />
+            </label>
+          )}
+          {evidence && kind !== "CODE" && (
+            <label>
+              执行结果
+              <select name="outcome" key={kind} defaultValue="UNKNOWN">
+                {Object.entries(outcomes)
+                  .filter(([key]) => key)
+                  .map(([key, label]) => (
+                    <option key={key} value={key}>
+                      {label}
+                    </option>
+                  ))}
+              </select>
+            </label>
+          )}
           <label>
             证据或结论
             <textarea
@@ -99,7 +171,7 @@ export default function CriterionReview({
               同步创建整改任务
             </label>
           )}
-          <button disabled={busy} className="primary">
+          <button type="submit" disabled={busy} className="primary">
             保存记录
           </button>
         </form>

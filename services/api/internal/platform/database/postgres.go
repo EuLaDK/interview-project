@@ -3,10 +3,12 @@ package database
 import (
 	"context"
 	"fmt"
+	"log"
 	"time"
 
 	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
+	"gorm.io/gorm/logger"
 )
 
 // 这里不刻意用gin.Context
@@ -15,7 +17,9 @@ import (
 // *gin.Context属于HTTP接口层（Handler），里面放的是路由参数、HTTP Header、c.JSON()等和网络请求相关的东西
 // database、repository数据基础设施/数据层，它们只需要标准库的content.Context（用于控制超时、取消查询）
 func NewPostgres(ctx context.Context, dsn string) (*gorm.DB, error) {
-	db, err := gorm.Open(postgres.Open(dsn), &gorm.Config{})
+	// 错误和慢查询日志保留 SQL 模板，正文、会话内容和账号参数不插值。
+	sqlLog := logger.New(log.Default(), logger.Config{SlowThreshold: time.Second, LogLevel: logger.Warn, ParameterizedQueries: true})
+	db, err := gorm.Open(postgres.Open(dsn), &gorm.Config{Logger: sqlLog})
 	if err != nil {
 		return nil, fmt.Errorf("open postgres: %w", err)
 	}

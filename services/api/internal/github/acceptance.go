@@ -5,12 +5,16 @@ import (
 	"fmt"
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
+	"regexp"
+	"strings"
 	"time"
 	"traceplan/api/internal/platform/httpapi"
 	"traceplan/api/internal/project"
 )
 
 type event struct {
+	PullURL   string    `json:"pullUrl"`
+	Outcome   string    `json:"outcome"`
 	ID        int64     `json:"id"`
 	Code      string    `json:"code"`
 	Version   int       `json:"version"`
@@ -23,6 +27,7 @@ type event struct {
 }
 
 type submission struct {
+	PullURL, Outcome   string
 	Version, Criterion int
 	LastID             int64
 	Kind, Note         string
@@ -33,11 +38,14 @@ var forbidden = errors.New("acceptance permission denied")
 var stale = errors.New("acceptance data changed")
 var missing = errors.New("missing evidence")
 
+// 手工关联只接受 GitHub 的 PR 页面。服务器不访问成员提交的外部链接。
+var pullLink = regexp.MustCompile(`^https://github\.com/[a-zA-Z0-9-]{1,39}/[a-zA-Z0-9_-][a-zA-Z0-9_.-]{0,99}/pull/[1-9][0-9]{0,17}$`)
+
 func Register(api *gin.RouterGroup, db *gorm.DB) {
 	api.GET("/acceptance", func(ctx *gin.Context) {
 		conn := db.WithContext(ctx.Request.Context())
 		events := []event{}
-		err := conn.Raw(`SELECT e.id,r.code,e.version,e.criterion,e.kind,e.note,u.email AS author,e.created_at,e.task_id
+		err := conn.Raw(`SELECT e.id,r.code,e.version,e.criterion,e.kind,e.note,u.email AS author,e.created_at,e.task_id,e.pull_url,e.outcome
             FROM app.acceptance_events e JOIN app.requirements r ON r.id=e.requirement_id
             JOIN app.users u ON u.id=e.author WHERE r.project_id=? ORDER BY e.id DESC`, project.Current(conn)).Scan(&events).Error
 		if !httpapi.DatabaseError(ctx, err) {
@@ -47,6 +55,16 @@ func Register(api *gin.RouterGroup, db *gorm.DB) {
 	api.POST("/requirements/:id/acceptance", func(ctx *gin.Context) {
 		input, ok := httpapi.Bind[submission](ctx)
 		if !ok {
+			return
+		}
+		input.PullURL = strings.TrimSuffix(strings.TrimSpace(input.PullURL), "/")
+		if input.PullURL != "" && (!pullLink.MatchString(input.PullURL) || input.Kind == "PASS" || input.Kind == "RETURN") {
+			httpapi.Fail(ctx, 400, "INVALID", "请填写有效的 GitHub PR 页面链接，仅证据可以关联 PR")
+			return
+		}
+		if input.Outcome != "" && ((input.Kind != "CI" && input.Kind != "TEST" && input.Kind != "MANUAL") ||
+			(input.Outcome != "SUCCESS" && input.Outcome != "FAILURE" && input.Outcome != "UNKNOWN")) {
+			httpapi.Fail(ctx, 400, "INVALID", "请检查证据结果")
 			return
 		}
 		switch input.Kind {
@@ -103,7 +121,7 @@ func record(tx *gorm.DB, user, code string, input submission) error {
 	}
 	// 退回后需要重新提交证据。CI 成功只表示流水线运行成功，无法证明某条标准得到覆盖。
 	if err := tx.Raw(`SELECT coalesce(max(id),0) AS last_id,
-        coalesce(max(id) FILTER(WHERE kind IN ('CODE','TEST','MANUAL')),0) > coalesce(max(id) FILTER(WHERE kind='RETURN'),0) AS evidence
+        coalesce(max(id) FILTER(WHERE kind IN ('CODE','TEST','MANUAL') AND outcome IN ('','SUCCESS')),0) > coalesce(max(id) FILTER(WHERE kind='RETURN'),0) AS evidence
         FROM app.acceptance_events WHERE requirement_id=? AND version=? AND criterion=?`, card.ID, input.Version, input.Criterion).Scan(&current).Error; err != nil {
 		return err
 	}
@@ -123,6 +141,6 @@ func record(tx *gorm.DB, user, code string, input submission) error {
 		taskID = &id
 	}
 	// 任务和结论共用一个事务，避免重试时出现孤立的整改任务。
-	return tx.Exec(`INSERT INTO app.acceptance_events(requirement_id,version,criterion,kind,note,author,task_id)
-        VALUES (?,?,?,?,?,?,?)`, card.ID, input.Version, input.Criterion, input.Kind, input.Note, user, taskID).Error
+	return tx.Exec(`INSERT INTO app.acceptance_events(requirement_id,version,criterion,kind,note,author,task_id,pull_url,outcome)
+        VALUES (?,?,?,?,?,?,?,?,?)`, card.ID, input.Version, input.Criterion, input.Kind, input.Note, user, taskID, input.PullURL, input.Outcome).Error
 }

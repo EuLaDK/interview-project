@@ -1,6 +1,7 @@
 "use client";
 
 import Link from "next/link";
+import { useSearchParams } from "next/navigation";
 import { useCallback, useEffect, useState } from "react";
 import { useProject } from "@/components/layout/ProjectLayout";
 import { request } from "@/lib/api/client";
@@ -10,7 +11,8 @@ import CriterionReview from "./CriterionReview";
 export default function AcceptanceBoard() {
   const { base, project } = useProject();
   const [events, setEvents] = useState<AcceptanceEvent[]>();
-  const [selected, setSelected] = useState("");
+  const query = useSearchParams();
+  const [selected, setSelected] = useState(query.get("source") ?? "");
   const [error, setError] = useState("");
   const load = useCallback(async () => {
     try {
@@ -98,6 +100,7 @@ export default function AcceptanceBoard() {
           {events &&
             rows.map((items, index) => (
               <CriterionReview
+                // biome-ignore lint/suspicious/noArrayIndexKey: 标准编号是不可变版本内的业务主键。
                 key={`${card.id}/${card.version}/${index}`}
                 card={card}
                 index={index}

@@ -37,40 +37,51 @@ type Group struct {
 }
 
 type Report struct {
-	ReturnedAt   string    `json:"returnedAt,omitempty"`
-	ReturnedBy   string    `json:"returnedBy,omitempty"`
-	ReturnReason string    `json:"returnReason,omitempty"`
-	Error        string    `json:"error,omitempty"`
-	ID           string    `json:"id"`
-	Requirement  string    `json:"requirementId"`
-	Base         int       `json:"baseVersion"`
-	Version      int       `json:"version"`
-	Status       string    `json:"status"`
-	Proposal     string    `json:"proposedDescription"`
-	Findings     []Finding `json:"findings"`
-	Groups       []Group   `json:"groups"`
-	Answer       string    `json:"answer,omitempty"`
-	Approved     string    `json:"approvedAt,omitempty"`
-	ApprovedBy   string    `json:"approvedBy,omitempty"`
+	ReusedSources     int       `json:"reusedSources"`
+	CheckedSources    int       `json:"checkedSources"`
+	PreviousReport    string    `json:"previousReport,omitempty"`
+	KnowledgeRevision int64     `json:"knowledgeRevision"`
+	ReturnedAt        string    `json:"returnedAt,omitempty"`
+	ReturnedBy        string    `json:"returnedBy,omitempty"`
+	ReturnReason      string    `json:"returnReason,omitempty"`
+	Error             string    `json:"error,omitempty"`
+	ID                string    `json:"id"`
+	Requirement       string    `json:"requirementId"`
+	Base              int       `json:"baseVersion"`
+	Version           int       `json:"version"`
+	Status            string    `json:"status"`
+	Proposal          string    `json:"proposedDescription"`
+	Findings          []Finding `json:"findings"`
+	Groups            []Group   `json:"groups"`
+	Answer            string    `json:"answer,omitempty"`
+	Approved          string    `json:"approvedAt,omitempty"`
+	ApprovedBy        string    `json:"approvedBy,omitempty"`
 }
 
 type Task struct {
-	ID            int64  `json:"id"`
-	Title         string `json:"title"`
-	Code          string `json:"code"`
-	SourceVersion int    `json:"sourceVersion"`
-	Status        string `json:"status"`
-	Assignee      string `json:"assignee"`
-	Priority      string `json:"priority"`
-	DueDate       string `json:"dueDate"`
-	Version       int    `json:"version"`
+	Iteration     string  `json:"iteration"`
+	TargetRelease string  `json:"targetRelease"`
+	DependsOn     []int64 `json:"dependsOn" gorm:"serializer:json"`
+	Planned       bool    `json:"planned"`
+	ID            int64   `json:"id"`
+	Title         string  `json:"title"`
+	Code          string  `json:"code"`
+	SourceVersion int     `json:"sourceVersion"`
+	Status        string  `json:"status"`
+	Assignee      string  `json:"assignee"`
+	Priority      string  `json:"priority"`
+	DueDate       string  `json:"dueDate"`
+	Version       int     `json:"version"`
 }
 
 type Document struct {
-	ID      int64  `json:"id"`
-	Title   string `json:"title"`
-	Body    string `json:"body"`
-	Version int    `json:"version"`
+	Visibility string   `json:"visibility"`
+	Manage     bool     `json:"manage"`
+	Readers    []string `json:"readers" gorm:"serializer:json"`
+	ID         int64    `json:"id"`
+	Title      string   `json:"title"`
+	Body       string   `json:"body"`
+	Version    int      `json:"version"`
 }
 
 type Project struct {

@@ -4,10 +4,13 @@ import { ChevronRight, Plus, Search } from "lucide-react";
 import Link from "next/link";
 import { useState } from "react";
 import { useProject } from "@/components/layout/ProjectLayout";
+import Interview from "./Interview";
+import KnowledgeSearch from "./KnowledgeSearch";
 
 export default function RequirementList() {
   const { base, project } = useProject();
   const [query, setQuery] = useState("");
+  const [searching, setSearching] = useState(false);
   const [filter, setFilter] = useState("全部需求");
   const pending = new Set(
     project.reports
@@ -35,16 +38,28 @@ export default function RequirementList() {
     <>
       <div className="row">
         <h1>需求管理</h1>
+        <button
+          type="button"
+          aria-expanded={searching}
+          onClick={() => setSearching(!searching)}
+        >
+          {searching ? "收起检索" : "知识检索"}
+        </button>
         {project.role !== "Viewer" && (
-          <Link className="primary push" href={base + "/requirements/new"}>
-            <Plus size={17} />
-            新建需求
-          </Link>
+          <>
+            <Interview key={base + project.email} />
+            <Link className="primary" href={base + "/requirements/new"}>
+              <Plus size={17} />
+              新建需求
+            </Link>
+          </>
         )}
       </div>
+      {searching && <KnowledgeSearch key={base + project.email} />}
       <div className="filters">
         {["全部需求", "变更中", "草稿", "已确认"].map((label) => (
           <button
+            type="button"
             key={label}
             aria-pressed={filter === label}
             onClick={() => setFilter(label)}

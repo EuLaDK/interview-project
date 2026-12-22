@@ -23,6 +23,25 @@ export default function Overview() {
     : Object.values(requirements)[0];
   const analysis = "/analyses/" + (focus?.id || "new");
   const finished = tasks.filter((task) => task.status === "已完成").length;
+  // 跨迭代依赖也会阻塞任务，所以先从全部任务建立完成集合。
+  const complete = new Set(
+    tasks.filter((t) => t.status === "已完成").map((t) => t.id),
+  );
+  const iterations = new Map<
+    string,
+    { total: number; done: number; blocked: number }
+  >();
+  for (const task of tasks) {
+    const count = iterations.get(task.iteration) ?? {
+      total: 0,
+      done: 0,
+      blocked: 0,
+    };
+    count.total++;
+    if (complete.has(task.id)) count.done++;
+    else if (task.dependsOn.some((id) => !complete.has(id))) count.blocked++;
+    iterations.set(task.iteration, count);
+  }
   const progress = tasks.length
     ? Math.round((finished / tasks.length) * 100)
     : 0;
@@ -85,6 +104,22 @@ export default function Overview() {
       </section>
       <div className="columns overview">
         <div className="stack">
+          {iterations.size > 0 && (
+            <section>
+              <h2>迭代进度</h2>
+              {Array.from(iterations, ([iteration, counts]) => (
+                <Link
+                  key={iteration}
+                  href={`${base}/tasks?iteration=${encodeURIComponent(iteration)}`}
+                >
+                  <b>{iteration || "未排期"}</b>
+                  <small className="push">
+                    {counts.done}/{counts.total} 已完成 · {counts.blocked} 阻塞
+                  </small>
+                </Link>
+              ))}
+            </section>
+          )}
           <section>
             <h2 className="row">
               <ListChecks size={19} />

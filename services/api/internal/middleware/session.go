@@ -40,7 +40,8 @@ func Session(db *gorm.DB) gin.HandlerFunc {
 		route := ctx.FullPath()
 		manageMembers := strings.HasSuffix(route, "/members")
 		decide := strings.HasSuffix(route, "/approve") || strings.HasSuffix(route, "/reject") || strings.HasSuffix(route, "/answers")
-		write := ctx.Request.Method != "GET"
+		// 查询词使用 POST 请求体以避开 URL 日志。仅此只读接口允许 Viewer 使用 POST。
+		write := ctx.Request.Method != "GET" && !(ctx.Request.Method == "POST" && route == "/api/v1/projects/:project/search")
 		if (manageMembers && user.Role != "Owner") || (write && user.Role == "Viewer") || (decide && !permission.CanApprove(user.Role)) {
 			httpapi.Fail(ctx, 403, "FORBIDDEN", "当前角色无权执行此操作")
 			return

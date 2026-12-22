@@ -17,7 +17,8 @@ var ErrPermission = errors.New("approval permission revoked")
 
 func Decide(tx *gorm.DB, id, key string, version int, userID, reason string) (json.RawMessage, error) {
 	// 同一个项目串行发布。网络断开重试时，用相同的请求编号读取第一次保存的回执。
-	if err := tx.Exec("SELECT id FROM app.projects WHERE id=? FOR UPDATE", project.Current(tx)).Error; err != nil {
+	var revision int64
+	if err := tx.Raw("SELECT knowledge_revision FROM app.projects WHERE id=? FOR UPDATE", project.Current(tx)).Scan(&revision).Error; err != nil {
 		return nil, err
 	}
 	// 在事务里锁住成员行，直到发布完成。前端看到审批按钮后，角色仍有可能发生变化。
@@ -53,7 +54,7 @@ func Decide(tx *gorm.DB, id, key string, version int, userID, reason string) (js
 		return nil, ErrBlocked
 	}
 	group := &report.Groups[0]
-	if group.Status == "STALE" || group.Version != version {
+	if group.Status == "STALE" || group.Version != version || report.KnowledgeRevision != revision {
 		return nil, requirement.ErrConflict
 	}
 	// 退回只归档决定与原始差异。保留原报告，重新送审时从当前需求创建另一份报告。
@@ -115,16 +116,14 @@ func archive(tx *gorm.DB, report *project.Report, key, userID, status string, ve
 	if err != nil {
 		return nil, err
 	}
-	// 只让依赖本次发布内容的提案失效，另一个独立草稿仍可以继续审批。
+	// 演示版保守地复核同一项目的旧报告。只检查原引用会漏掉新加入的冲突来源。
 	if status == "REJECTED" {
 		return receipt, nil
 	}
-	changed := make([]string, 0, len(versions))
-	for code := range versions {
-		changed = append(changed, code)
+	if err := tx.Exec("UPDATE app.projects SET knowledge_revision=knowledge_revision+1 WHERE id=?", project.Current(tx)).Error; err != nil {
+		return nil, err
 	}
 	err = tx.Exec(`UPDATE app.analyses SET report=jsonb_set(jsonb_set(report,'{status}','"STALE"'),'{groups,0,status}','"STALE"')
-        WHERE project_id=? AND report->>'status' IN ('WAITING','READY') AND
-        (report->>'requirementId' IN ? OR EXISTS (SELECT 1 FROM jsonb_array_elements(report->'findings') item WHERE item->>'sourceId' IN ?))`, project.Current(tx), changed, changed).Error
+        WHERE project_id=? AND report->>'status' IN ('WAITING','READY')`, project.Current(tx)).Error
 	return receipt, err
 }

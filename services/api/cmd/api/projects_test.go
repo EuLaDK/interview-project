@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -79,6 +80,8 @@ func TestPrivateProjects(test *testing.T) {
 	call("POST", path+"/tasks", `{"title":"仅甲可见","status":"待处理","priority":"高","assignee":"bob@example.test"}`, 201)
 	call("POST", path+"/members", `{"email":"bob@example.test","role":"Viewer"}`, 200)
 	session = bob
+	call("GET", path+"/index-status", "", 403)
+	call("POST", path+"/search", `{"q":"查看者只读检索"}`, 200)
 	if !strings.Contains(string(call("GET", "/inbox", "", 200)), "仅甲可见") {
 		test.Fatal("跨项目待办缺少分配给我的任务")
 	}
@@ -86,6 +89,104 @@ func TestPrivateProjects(test *testing.T) {
 		test.Fatal("同编号读取串项目")
 	}
 	call("PATCH", path+cardPath, `{"description":"越权"}`, 403)
+	session = alice
+	// 即使后来升为管理员，成员也不能从项目响应或编辑接口读取私人文档。
+	docs := path + "/documents"
+	createDoc := func(scope, extra string) string {
+		result := decodeResult[struct{ ID int64 }](test, call("POST", docs, `{"title":"`+scope+`","body":"受限正文 [REQ-001]","visibility":"`+scope+`"`+extra+`}`, 201))
+		return fmt.Sprintf("%s/%d", docs, result.ID)
+	}
+	privateDoc := createDoc("PRIVATE", "")
+	chat := path + "/conversations"
+	docCode := "DOC-" + strings.TrimPrefix(privateDoc, docs+"/")
+	message := `{"audience":"personal","question":"仅自己可见","sources":[{"code":"` + docCode + `","version":1}]}`
+	call("POST", chat, message, 201)
+	if !strings.Contains(string(call("GET", chat+"?audience=personal", "", 200)), "仅自己可见") {
+		test.Fatal("未保存个人问答")
+	}
+	share := strings.Replace(message, `"personal"`, `"project","confirmed":true`, 1)
+	call("POST", chat, share, 409)
+	if !strings.Contains(string(call("GET", path+"/search?q=PRIVATE&audience=supplement", "", 200)), "PRIVATE") {
+		test.Fatal("本人未得到私人补充")
+	}
+	if string(call("GET", path+"/search?q=PRIVATE&audience=project", "", 200)) != "[]" {
+		test.Fatal("项目回答包含私人资料")
+	}
+	call("GET", path+"/search?q=PRIVATE&audience=unknown", "", 400)
+	createDoc("MANAGERS", "")
+	sharedDoc := createDoc("SELECTED", `,"readers":["bob@example.test"]`)
+	direct := strings.Replace(share, `"project"`, `"selected","recipients":["bob@example.test"]`, 1)
+	call("POST", chat, direct, 409)
+	call("POST", path+"/search", `{"q":"私人","audience":"selected","recipients":["unknown@example.test"]}`, 400)
+	sharedCode := "DOC-" + strings.TrimPrefix(sharedDoc, docs+"/")
+	direct = strings.Replace(strings.Replace(direct, docCode, sharedCode, 1), "仅自己可见", "指定成员提问", 1)
+	call("POST", chat, direct, 201)
+	call("PATCH", sharedDoc, `{"expectedVersion":1,"title":"错误覆盖","body":"公开","visibility":"SELECTED","readers":["unknown@example.test"]}`, 400)
+	session = bob
+	visibleDocs := func() []project.Document {
+		return decodeResult[project.Project](test, call("GET", path, "", 200)).Documents
+	}
+	if items := visibleDocs(); len(items) != 1 || items[0].Title != "SELECTED" || len(items[0].Readers) > 0 || items[0].Manage {
+		test.Fatal("指定成员看到不应公开的文档或名单")
+	}
+	if !strings.Contains(string(call("GET", chat+"?audience=selected", "", 200)), "指定成员提问") {
+		test.Fatal("指定成员未读到授权问答")
+	}
+	session = alice
+	call("POST", path+"/members", `{"email":"bob@example.test","role":"Admin"}`, 200)
+	session = bob
+	if len(visibleDocs()) != 2 {
+		test.Fatal("管理员可见范围错误")
+	}
+	changeDoc := `{"expectedVersion":1,"title":"尝试修改","body":"修改"}`
+	call("PATCH", privateDoc, changeDoc, 404)
+	call("GET", privateDoc+"/versions", "", 404)
+	if string(call("GET", chat+"?audience=personal", "", 200)) != "[]" {
+		test.Fatal("管理员看到了他人的私人记录")
+	}
+	if strings.Contains(string(call("GET", path+"/search?q=PRIVATE", "", 200)), "PRIVATE") {
+		test.Fatal("私人文档被管理员搜到")
+	}
+	if !strings.Contains(string(call("GET", path+"/search?q=SELECTED", "", 200)), "SELECTED") {
+		test.Fatal("指定文档未进入搜索范围")
+	}
+	call("PATCH", sharedDoc, changeDoc, 403)
+	session = alice
+	call("PATCH", privateDoc, `{"expectedVersion":1,"title":"公开摘要","body":"只公开这一句","visibility":"PROJECT"}`, 200)
+	share = strings.ReplaceAll(strings.Replace(share, "仅自己可见", "公开问题", 1), `"version":1`, `"version":2`)
+	call("POST", chat, strings.Replace(share, "true", "false", 1), 400)
+	call("POST", chat, share, 201)
+	if !strings.Contains(string(call("GET", path+"/search?q=公开摘要&audience=project", "", 200)), "公开摘要") {
+		test.Fatal("项目回答缺少公开摘要")
+	}
+	if !strings.Contains(string(call("GET", privateDoc+"/versions", "", 200)), "PRIVATE") {
+		test.Fatal("作者无法读取历史快照")
+	}
+	session = bob
+	history := string(call("GET", privateDoc+"/versions", "", 200))
+	if !strings.Contains(string(call("GET", chat+"?audience=project", "", 200)), "公开问题") {
+		test.Fatal("项目成员看不到公开问答")
+	}
+	if strings.Contains(history, "PRIVATE") || !strings.Contains(history, "公开摘要") {
+		test.Fatal("扩大范围泄露旧版本")
+	}
+	session = alice
+	call("PATCH", privateDoc, `{"expectedVersion":2,"title":"再次收回","body":"仅本人","visibility":"PRIVATE"}`, 200)
+	session = bob
+	if string(call("GET", chat+"?audience=project", "", 200)) != "[]" {
+		test.Fatal("撤权后项目记录仍可见")
+	}
+	call("GET", privateDoc+"/versions", "", 404)
+	session = alice
+	call("POST", path+"/members", `{"email":"bob@example.test","role":"Remove"}`, 200)
+	call("POST", path+"/members", `{"email":"bob@example.test","role":"Member"}`, 200)
+	session = bob
+	if len(visibleDocs()) != 0 {
+		test.Fatal("重新加入恢复了已撤销的文档授权")
+	}
+	if string(call("GET", chat+"?audience=selected", "", 200)) != "[]" {
+		test.Fatal("重新加入恢复了旧会话授权")
+	}
 	session = alice
 	call("POST", path+"/members", `{"email":"bob@example.test","role":"Remove"}`, 200)
 	session = bob
@@ -118,7 +219,7 @@ func TestPrivateProjects(test *testing.T) {
 	publish("REQ-001", "乙的私有草稿")
 	call("POST", other+"/requirements", `{"title":"关联项","description":"参考 [REQ-001]"}`, 201)
 	report := publish("REQ-002", "参考 [REQ-001]")
-	if len(report.Findings) != 1 || report.Findings[0].Quote != "乙的私有草稿" || report.Findings[0].Version != 2 {
+	if len(report.Findings) != 1 || report.Findings[0].Quote != "乙的私有草稿" || report.Findings[0].Version != 2 || !strings.Contains(report.Findings[0].Reason, "新增引用") {
 		test.Fatalf("引用错误 %+v", report)
 	}
 	data := decodeResult[project.Project](test, call("GET", other, "", 200))
@@ -180,7 +281,30 @@ func TestPrivateProjects(test *testing.T) {
 		return items[0].ID.String()
 	}
 	last := latest()
+	ci := func(number, outcome string) {
+		call("POST", accept, `{"version":2,"lastId":`+latest()+`,"kind":"CI","note":"联调状态","outcome":"`+outcome+`","pullUrl":"https://github.com/demo/test/pull/`+number+`"}`, 201)
+	}
+	ci("9", "FAILURE")
+	ci("10", "SUCCESS")
+	if !strings.Contains(string(call("GET", "/inbox", "", 200)), "pull/9") {
+		test.Fatal("其他 PR 清除了失败提醒")
+	}
+	ci("9", "SUCCESS")
+	if strings.Contains(string(call("GET", "/inbox", "", 200)), "pull/9") {
+		test.Fatal("CI 恢复后仍有失败提醒")
+	}
+	last = latest()
 	call("POST", accept, `{"version":2,"lastId":`+last+`,"kind":"PASS","note":"仅流水线通过"}`, 409)
+	call("POST", accept, `{"version":2,"lastId":`+last+`,"kind":"TEST","note":"测试","pullUrl":"https://example.test/pull/7"}`, 400)
+	call("POST", accept, `{"version":2,"lastId":`+last+`,"kind":"TEST","note":"不覆盖","outcome":"FAILURE","pullUrl":"https://github.com/demo/test/pull/7"}`, 201)
+	last = latest()
+	call("POST", accept, `{"version":2,"lastId":`+last+`,"kind":"PASS","note":"只有失败记录"}`, 409)
+	call("POST", accept, `{"version":2,"lastId":`+last+`,"kind":"CI","note":"成功","outcome":"SUCCESS","pullUrl":"https://github.com/demo/test/pull/8"}`, 201)
+	last = latest()
+	evidence := string(call("GET", other+"/acceptance", "", 200))
+	if !strings.Contains(evidence, "pull/7") || !strings.Contains(evidence, "pull/8") {
+		test.Fatal("多 PR 证据未保留")
+	}
 	call("POST", other+"/members", `{"email":"alice@example.test","role":"Admin"}`, 200)
 	session = alice
 	call("POST", accept, `{"version":2,"lastId":`+last+`,"kind":"RETURN","note":"无权退回"}`, 403)
@@ -192,8 +316,115 @@ func TestPrivateProjects(test *testing.T) {
 	call("POST", accept, `{"version":2,"lastId":`+latest()+`,"kind":"PASS","note":"无新证据"}`, 409)
 	call("POST", accept, `{"version":2,"lastId":`+latest()+`,"kind":"MANUAL","note":"过期请求已拦截"}`, 201)
 	call("POST", accept, `{"version":2,"lastId":`+latest()+`,"kind":"PASS","note":"核对通过"}`, 201)
+	// 第三条需求通过 REQ-002 间接引用 REQ-001。仅提示复核，不扩大执行范围。
+	call("POST", other+"/requirements", `{"title":"间接关联","description":"参考 [REQ-002]"}`, 201)
+	publish("REQ-007", "参考 [REQ-002]")
+	check := func(code, text string) project.Report {
+		job := decodeResult[struct{ AnalysisID string }](test, call("POST", other+"/requirements/"+code+"/analyses", `{"expectedVersion":2,"proposedDescription":"`+text+`"}`, 202))
+		if processed, err := analysis.ProcessNext(tx); err != nil || !processed {
+			test.Fatalf("领取分析失败 %v", err)
+		}
+		return decodeResult[project.Report](test, call("GET", other+"/analyses/"+job.AnalysisID, "", 200))
+	}
+	chain := check("REQ-001", "修改原有说明")
+	if chain.Status != "READY" || len(chain.Groups[0].Changes) != 1 || len(chain.Findings) != 2 ||
+		chain.Findings[1].Version != 2 || !strings.Contains(chain.Findings[1].Reason, "REQ-007 → REQ-002 → REQ-001") {
+		test.Fatalf("间接引用错误 %+v", chain)
+	}
+	removed := check("REQ-002", "独立说明")
+	unlinked := check("REQ-004", "调整额度说明")
+	if unlinked.Status != "READY" || len(unlinked.Findings) != 0 {
+		test.Fatal("无引用的对照提案错误")
+	}
+	if len(removed.Findings) != 2 || !strings.Contains(removed.Findings[1].Reason, "移除引用") {
+		test.Fatalf("未提示移除引用 %+v", removed)
+	}
+	call("POST", other+"/analyses/"+removed.ID+"/groups/G-1/approve", `{"expectedVersion":1}`, 200)
+	call("POST", other+"/analyses/"+chain.ID+"/groups/G-1/approve", `{"expectedVersion":1}`, 409)
+	call("POST", other+"/analyses/"+unlinked.ID+"/groups/G-1/approve", `{"expectedVersion":1}`, 409)
+	recheck := other + "/analyses/" + chain.ID + "/recheck"
+	call("POST", recheck, `{"expectedVersion":9}`, 409)
+	again := call("POST", recheck, `{"expectedVersion":1}`, 202)
+	if string(again) != string(call("POST", recheck, `{"expectedVersion":1}`, 202)) {
+		test.Fatal("复核请求重试重复生成报告")
+	}
+	if processed, err := analysis.ProcessNext(tx); err != nil || !processed {
+		test.Fatal("复核分析失败")
+	}
+	rechecked := decodeResult[project.Report](test, call("GET", other+"/analyses/"+decodeResult[struct{ AnalysisID string }](test, again).AnalysisID, "", 200))
+	if rechecked.PreviousReport != chain.ID || rechecked.Status != "READY" || len(rechecked.Findings) != 0 || rechecked.KnowledgeRevision <= chain.KnowledgeRevision {
+		test.Fatal("复核报告未清除已失效的路径")
+	}
+	if rechecked.CheckedSources != 1 || rechecked.ReusedSources != 4 {
+		test.Fatalf("应只复核 REQ-002，实际重算 %d，复用 %d", rechecked.CheckedSources, rechecked.ReusedSources)
+	}
+	private := other + "/interview"
+	// 同编号的另一项目以及本项目未发布草稿都不应出现在候选里。
+	found := string(call("GET", other+"/search?q=REQ-001", "", 200))
+	if !strings.Contains(found, "乙的私有草稿") || strings.Contains(found, "甲的私有草稿") {
+		test.Fatal("检索越过项目范围或缺少当前修订")
+	}
+	if string(call("GET", other+"/search?q=REQ-003", "", 200)) != "[]" {
+		test.Fatal("意外检索到草稿")
+	}
+	planPath := other + "/task-plans"
+	planBody := `{"code":"REQ-001","sourceVersion":2,"implementation":{"title":"实施"},"checks":[{"title":"检查甲","assignee":"bob@example.test"},{"title":"检查乙"}]}`
+	call("POST", planPath, strings.Replace(planBody, "REQ-001", "REQ-003", 1), 409)
+	call("POST", planPath, strings.Replace(planBody, "Version\":2", "Version\":1", 1), 409)
+	call("POST", planPath, strings.Replace(planBody, `"检查乙"`, `"检查乙","assignee":"unknown@example.test"`, 1), 400)
+	beforePlan := decodeResult[project.Project](test, call("GET", other, "", 200))
+	for _, t := range beforePlan.Tasks {
+		if t.Title == "检查甲" || t.Title == "实施" {
+			test.Fatal("规划部分写入")
+		}
+	}
+	call("POST", planPath, planBody, 201)
+	call("POST", planPath, planBody, 409)
+	all := decodeResult[project.Project](test, call("GET", other, "", 200)).Tasks
+	if len(all) != len(beforePlan.Tasks)+3 {
+		test.Fatal("规划任务数错误")
+	}
+	root, child, otherChild := all[len(all)-3], all[len(all)-2], all[len(all)-1]
+	if !child.Planned || len(child.DependsOn) != 1 || child.DependsOn[0] != root.ID || child.Assignee != "bob@example.test" {
+		test.Fatal("依赖或负责人错误")
+	}
+	patch := func(item project.Task, status string, version int, extra string, want int) {
+		call("PATCH", fmt.Sprintf("%s/tasks/%d", other, item.ID), fmt.Sprintf(`{"title":"%s","priority":"中","status":"%s","expectedVersion":%d,"code":"REQ-001"%s}`, item.Title, status, version, extra), want)
+	}
+	patch(child, "进行中", 1, "", 409)
+	patch(root, "待处理", 1, fmt.Sprintf(`,"dependsOn":[%d]`, child.ID), 400)
+	patch(child, "待处理", 1, fmt.Sprintf(`,"dependsOn":[%d,%d]`, root.ID, otherChild.ID), 200)
+	patch(root, "已完成", 1, "", 200)
+	patch(child, "已完成", 2, "", 409)
+	patch(otherChild, "已完成", 1, "", 200)
+	patch(child, "进行中", 2, "", 200)
+	patch(root, "待处理", 2, "", 409)
+	notes := `{"version":0,"goal":"内部代号","rule":"保密","test":"保密","notes":"私人备注"}`
+	call("PUT", private, notes, 200)
+	call("PUT", private, notes, 409)
+	if !strings.Contains(string(call("GET", private, "", 200)), "私人备注") {
+		test.Fatal("无法继续访谈")
+	}
+	session = alice
+	if strings.Contains(string(call("GET", private, "", 200)), "私人备注") {
+		test.Fatal("其他成员读到了私人访谈")
+	}
+	session = bob
+	public := `{"version":1,"confirmed":true,"title":"导出","description":"导出表格","criterion":"支持 CSV","decision":"采用通用格式"}`
+	call("POST", private+"/publish", strings.Replace(public, "true", "false", 1), 400)
+	call("POST", private+"/publish", public, 201)
+	call("POST", private+"/publish", public, 409)
+	session = alice
+	shared := string(call("GET", private+"/decisions", "", 200)) + string(call("GET", other, "", 200))
+	if !strings.Contains(shared, "采用通用格式") || !strings.Contains(shared, "导出表格") || strings.Contains(shared, "私人备注") || strings.Contains(shared, "内部代号") {
+		test.Fatal("访谈公开范围错误")
+	}
+	session = bob
 	call("POST", other+"/members", `{"email":"alice@example.test","role":"Remove"}`, 200)
 	session = alice
+	call("GET", private, "", 404)
+	call("GET", other+"/search?q=REQ-001", "", 404)
+	call("GET", private+"/decisions", "", 404)
 	call("GET", other+"/acceptance", "", 404)
 	call("GET", other+"/analyses/"+report.ID, "", 404)
 }

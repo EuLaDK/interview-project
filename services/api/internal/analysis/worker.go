@@ -13,7 +13,7 @@ import (
 	"traceplan/api/internal/requirement"
 )
 
-func analyze(report *project.Report, cards map[string]project.Card, demo bool) error {
+func analyze(report *project.Report, cards map[string]project.Card, demo bool, inputs *ruleInputs) error {
 	card := cards[report.Requirement]
 	sources := map[string]string{}
 	for id, item := range cards {
@@ -22,12 +22,21 @@ func analyze(report *project.Report, cards map[string]project.Card, demo bool) e
 		}
 	}
 	invitation := demo && card.ID == "REQ-008"
-	findings, err := aiclient.Analyze(report.Proposal, sources, card.ID, invitation)
+	var findings []project.Finding
+	var err error
+	if invitation {
+		// 邀请模板会联合修改多个来源，不能使用逐来源缓存。
+		findings, err = aiclient.Analyze(report.Proposal, sources, card.ID, true)
+		report.CheckedSources = len(sources)
+	} else {
+		findings, err = ordinaryFindings(report, cards, sources, inputs)
+	}
 	if err != nil {
 		return err
 	}
 	group := project.Group{ID: "G-1", Version: 1, Status: "READY", Blocked: []string{}, Changes: []project.Change{{ID: card.ID, Base: card.Version, Before: card.Description, After: report.Proposal}}}
 	if !invitation {
+		links := referenceReasons(card, report.Proposal, sources)
 		// 普通提案只允许改目标本身。即使模拟服务返回了其他修改，也不能进入执行组。
 		for index := range findings {
 			item := &findings[index]
@@ -51,7 +60,7 @@ func analyze(report *project.Report, cards map[string]project.Card, demo bool) e
 			item.Version = cards[item.Source].Version
 			delete(sources, item.Source)
 		}
-		prepare(report, group, findings)
+		prepare(report, group, mergeReferences(findings, links, cards))
 		return nil
 	}
 	// 模拟场景有三条已知关联。每核对一条就从表中删除，防止重复引用冒充完整结果。
@@ -96,13 +105,16 @@ func prepare(report *project.Report, group project.Group, findings []project.Fin
 
 // 领取和写回各使用一次短事务。调用 Python 期间不持有数据库锁。
 func ProcessNext(db *gorm.DB) (bool, error) {
-	var job struct{ ID, Project string }
+	var job struct {
+		ID, Project string
+		ClaimedAt   time.Time
+	}
 	result := db.Raw(`WITH next AS (
    SELECT id,project_id FROM app.analyses WHERE (report->>'status'='QUEUED' OR
      (report->>'status'='RUNNING' AND claimed_at < now()-interval '30 seconds'))
    ORDER BY id LIMIT 1 FOR UPDATE SKIP LOCKED
  ) UPDATE app.analyses AS job SET claimed_at=now(),report=jsonb_set(report,'{status}','"RUNNING"')
- FROM next WHERE job.id=next.id AND job.project_id=next.project_id RETURNING 'A-'||job.id::text AS id,job.project_id AS project`).Scan(&job)
+ FROM next WHERE job.id=next.id AND job.project_id=next.project_id RETURNING 'A-'||job.id::text AS id,job.project_id AS project,job.claimed_at`).Scan(&job)
 	if result.Error != nil || result.RowsAffected == 0 {
 		return false, result.Error
 	}
@@ -112,19 +124,28 @@ func ProcessNext(db *gorm.DB) (bool, error) {
 	if err != nil {
 		return true, err
 	}
+	// 先读取项目修订号，再取分析输入。期间新发布的需求可能包含报告尚未引用的冲突。
+	if err := db.Raw("SELECT knowledge_revision FROM app.projects WHERE id=?", job.Project).Scan(&report.KnowledgeRevision).Error; err != nil {
+		return true, err
+	}
 	cards, err := requirement.Cards(db)
+	if err != nil {
+		return true, err
+	}
+	inputs, err := priorInputs(db, report)
 	if err != nil {
 		return true, err
 	}
 	if cards[report.Requirement].Version != report.Base {
 		report.Status = "STALE"
-	} else if err := analyze(report, cards, job.Project == project.ID); err != nil {
+	} else if err := analyze(report, cards, job.Project == project.ID, &inputs); err != nil {
 		report.Status = "FAILED"
 		report.Error = err.Error()
 	}
 	return true, db.Transaction(func(tx *gorm.DB) error {
 		// 与草稿保存、审批共用同一个项目锁，防止刚核对完版本，写回前又被别人更新。
-		if err := tx.Exec("SELECT id FROM app.projects WHERE id=? FOR UPDATE", project.Current(tx)).Error; err != nil {
+		var revision int64
+		if err := tx.Raw("SELECT knowledge_revision FROM app.projects WHERE id=? FOR UPDATE", project.Current(tx)).Scan(&revision).Error; err != nil {
 			return err
 		}
 		// 并发审批可能已经使提案失效，旧的分析结果不能覆盖新的状态。
@@ -135,7 +156,21 @@ func ProcessNext(db *gorm.DB) (bool, error) {
 		if current.Status != "RUNNING" || current.Version != report.Version {
 			return nil
 		}
+		// 重领任务不改变报告版本。锁定报告后再核对领取时间，避免超时的旧进程抢先写回。
+		var ownsLease bool
+		if err := tx.Raw("SELECT claimed_at=? FROM app.analyses WHERE project_id=? AND 'A-'||id::text=?", job.ClaimedAt, job.Project, id).Scan(&ownsLease).Error; err != nil || !ownsLease {
+			return err
+		}
 		if report.Status == "WAITING" || report.Status == "READY" {
+			if inputs.Rules != "" {
+				if err := saveInputs(tx, report.ID, inputs); err != nil {
+					return err
+				}
+			}
+			if revision != report.KnowledgeRevision {
+				report.Status, report.Groups[0].Status = "STALE", "STALE"
+				return Save(tx, report)
+			}
 			fresh, err := requirement.Cards(tx)
 			if err != nil {
 				return err

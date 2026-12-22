@@ -33,6 +33,7 @@ func propose(ctx *gin.Context, cards map[string]project.Card) *project.Report {
 }
 
 func Register(api *gin.RouterGroup, db *gorm.DB) {
+	registerRecheck(api, db)
 	api.POST("/requirements/:id/analyses", func(ctx *gin.Context) {
 		conn := db.WithContext(ctx.Request.Context())
 		cards, err := requirement.Cards(conn)

@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"os/exec"
+	"sync"
 	"testing"
 	"traceplan/api/internal/analysis"
 	"traceplan/api/internal/platform/database"
@@ -25,7 +26,11 @@ func TestBrowser(t *testing.T) {
 	tx := db.Begin()
 	defer tx.Rollback()
 	router := routes(tx)
+	// 浏览器会并行加载多个接口，测试事务只有一条数据库连接。
+	var txMu sync.Mutex
 	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		txMu.Lock()
+		defer txMu.Unlock()
 		router.ServeHTTP(writer, request)
 		// 演示库已有负责人时，只给本次注册的测试账号临时授予管理员权限。
 		if request.URL.Path == "/api/v1/auth/register" && request.Method == "POST" {

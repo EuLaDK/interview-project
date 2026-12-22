@@ -10,6 +10,10 @@ import (
 )
 
 func Register(api *gin.RouterGroup, db *gorm.DB) {
+	registerInterview(api, db)
+	registerSearch(api, db)
+	registerConversations(api, db)
+	registerIndexStatus(api, db)
 	handle := func(ctx *gin.Context) {
 		conn := db.WithContext(ctx.Request.Context())
 		cards, err := Cards(conn)
@@ -26,29 +30,21 @@ func Register(api *gin.RouterGroup, db *gorm.DB) {
 			return
 		}
 		card := Draft(ctx, &project.Project{Cards: cards})
+		// 判断这条请求链是否已经被中止 用来短路当前中间件逻辑，避免在已经被拒绝的请求上继续做无用甚至危险的后续逻辑
 		if ctx.IsAborted() {
 			return
 		}
 		err = conn.Transaction(func(tx *gorm.DB) error {
 			if id == "" {
 				// 更新项目行自动加锁。同一项目并发建卡不会撞号，其他项目可独立从 001 开始。
-				var number int
-				if err := tx.Raw("UPDATE app.projects SET last_requirement=last_requirement+1 WHERE id=? RETURNING last_requirement", project.Current(tx)).Scan(&number).Error; err != nil {
-					return err
-				}
-				card.ID = fmt.Sprintf("REQ-%03d", number)
+				return createDraft(tx, &card)
 			}
-			if id != "" {
-				// 和审批保持相同的加锁顺序。先锁项目，再改需求和报告，避免并发提交互相等待。
-				if err := tx.Exec("SELECT id FROM app.projects WHERE id=? FOR UPDATE", project.Current(tx)).Error; err != nil {
-					return err
-				}
+			// 和审批保持相同的加锁顺序。先锁项目，再改需求和报告，避免并发提交互相等待。
+			if err := tx.Exec("SELECT id FROM app.projects WHERE id=? FOR UPDATE", project.Current(tx)).Error; err != nil {
+				return err
 			}
 			if err := Save(tx, card); err != nil {
 				return err
-			}
-			if id == "" {
-				return nil
 			}
 			return tx.Exec(`UPDATE app.analyses SET report=jsonb_set(jsonb_set(report,'{status}','"STALE"'),'{groups,0,status}','"STALE"')
               WHERE project_id=? AND report->>'requirementId'=? AND report->>'status'='READY'`, project.Current(tx), id).Error
@@ -64,4 +60,13 @@ func Register(api *gin.RouterGroup, db *gorm.DB) {
 	api.POST("/requirements", handle)
 	api.GET("/requirements/:id", handle)
 	api.PATCH("/requirements/:id", handle)
+}
+
+func createDraft(tx *gorm.DB, card *project.Card) error {
+	var number int
+	if err := tx.Raw("UPDATE app.projects SET last_requirement=last_requirement+1 WHERE id=? RETURNING last_requirement", project.Current(tx)).Scan(&number).Error; err != nil {
+		return err
+	}
+	card.ID = fmt.Sprintf("REQ-%03d", number)
+	return Save(tx, *card)
 }
