@@ -1,1 +1,1 @@
-export { default } from '@/features/project/SettingsPanel'
+export { default } from "@/features/project/SettingsPanel";

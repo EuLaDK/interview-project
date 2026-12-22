@@ -1,1 +1,1 @@
-export { default } from '@/features/tasks/TaskBoard'
+export { default } from "@/features/tasks/TaskBoard";

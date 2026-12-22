@@ -1,1 +1,1 @@
-export { default } from '@/features/project/Overview'
+export { default } from "@/features/project/Overview";

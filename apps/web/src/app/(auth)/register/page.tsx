@@ -1,5 +1,5 @@
-import AuthForm from '@/features/auth/AuthForm'
+import AuthForm from "@/features/auth/AuthForm";
 
 export default function Register() {
-  return <AuthForm mode="register"/>
+  return <AuthForm mode="register" />;
 }

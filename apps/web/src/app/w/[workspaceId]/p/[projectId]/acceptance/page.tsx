@@ -1,1 +1,1 @@
-export { default } from '@/features/tasks/AcceptanceBoard'
+export { default } from "@/features/tasks/AcceptanceBoard";

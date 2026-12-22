@@ -1,73 +1,184 @@
-'use client'
+"use client";
 
-import { useRef, useState } from 'react'
-import Link from 'next/link'
-import { useProject } from '@/components/layout/ProjectLayout'
-import { request } from '@/lib/api/client'
-import type { ProjectDocument as DocumentData } from '@/types/api'
+import Link from "next/link";
+import { useRef, useState } from "react";
+import { useProject } from "@/components/layout/ProjectLayout";
+import { request } from "@/lib/api/client";
+import type { ProjectDocument as DocumentData } from "@/types/api";
 
 export default function ProjectDocument() {
-  const {base, project,run,busy} = useProject()
-  const [selected,setSelected] = useState(0)
-  const [draft,setDraft] = useState<DocumentData>()
-  const area = useRef<HTMLTextAreaElement>(null)
-  const current = project.documents.find(item => item.id === selected) || project.documents[0]
-  const editable = project.role !== 'Viewer'
-  if (draft && editable) return <section>
-    <h1>{draft.id ? '编辑文档' : '新建文档'}</h1>
-    <form onSubmit={async event => {
-      event.preventDefault()
-      const {id,version,title,body} = draft
-      const result = await run(() => request<{id:number}>(id ? '/documents/'+id : '/documents',
-        {title,body,expectedVersion:version},id ? 'PATCH' : 'POST'))
-      if (result) {setSelected(result.id); setDraft(undefined)}
-    }}>
-      <label>文档名称<input value={draft.title} required maxLength={160} onChange={event => setDraft({...draft,title:event.target.value})}/></label>
-      <label>插入需求卡片<select value="" onChange={event => {
-        const input = area.current
-        if (!input || !event.target.value) return
-        const tag = `[${event.target.value}]`
-        const start = input.selectionStart
-        setDraft({...draft,body:draft.body.slice(0,start)+tag+draft.body.slice(input.selectionEnd)})
-        requestAnimationFrame(() => {input.focus();input.setSelectionRange(start+tag.length,start+tag.length)})
-      }}>
-        <option value="">在光标处插入引用…</option>
-        {Object.values(project.requirements).map(card => <option key={card.id} value={card.id}>{card.id} · {card.title}</option>)}
-      </select></label>
-      <label>正文<textarea ref={area} rows={12} required maxLength={50000} value={draft.body} onChange={event => setDraft({...draft,body:event.target.value})}/></label>
-      {draft.id === current?.id && current.version !== draft.version && <article>
-        <b>{current.title} · v{current.version}</b><p>{current.body}</p>
-        <button type="button" onClick={() => setDraft({...draft,version:current.version})}>核对完成，基于此版本继续修改</button>
-      </article>}
-      <div className="row"><button className="primary" disabled={busy}>保存文档</button>
-        <button type="button" onClick={() => setDraft(undefined)}>取消</button></div>
-    </form>
-  </section>
-
-  return <>
-    <div className="row"><h1>项目文档</h1>
-      {editable && <button className="primary push" onClick={() => setDraft({id:0,version:0,title:'',body:''})}>新建文档</button>}
-    </div>
-    <div className="columns">
-      <section><h2>团队文档</h2>
-        {project.documents.map(item => <button key={item.id} aria-pressed={item.id === current?.id} onClick={() => setSelected(item.id)}>{item.title}</button>)}
+  const { base, project, run, busy } = useProject();
+  const [selected, setSelected] = useState(0);
+  const [draft, setDraft] = useState<DocumentData>();
+  const area = useRef<HTMLTextAreaElement>(null);
+  const current =
+    project.documents.find((item) => item.id === selected) ||
+    project.documents[0];
+  const editable = project.role !== "Viewer";
+  if (draft && editable)
+    return (
+      <section>
+        <h1>{draft.id ? "编辑文档" : "新建文档"}</h1>
+        <form
+          onSubmit={async (event) => {
+            event.preventDefault();
+            const { id, version, title, body } = draft;
+            const result = await run(() =>
+              request<{ id: number }>(
+                id ? "/documents/" + id : "/documents",
+                { title, body, expectedVersion: version },
+                id ? "PATCH" : "POST",
+              ),
+            );
+            if (result) {
+              setSelected(result.id);
+              setDraft(undefined);
+            }
+          }}
+        >
+          <label>
+            文档名称
+            <input
+              value={draft.title}
+              required
+              maxLength={160}
+              onChange={(event) =>
+                setDraft({ ...draft, title: event.target.value })
+              }
+            />
+          </label>
+          <label>
+            插入需求卡片
+            <select
+              value=""
+              onChange={(event) => {
+                const input = area.current;
+                if (!input || !event.target.value) return;
+                const tag = `[${event.target.value}]`;
+                const start = input.selectionStart;
+                setDraft({
+                  ...draft,
+                  body:
+                    draft.body.slice(0, start) +
+                    tag +
+                    draft.body.slice(input.selectionEnd),
+                });
+                requestAnimationFrame(() => {
+                  input.focus();
+                  input.setSelectionRange(
+                    start + tag.length,
+                    start + tag.length,
+                  );
+                });
+              }}
+            >
+              <option value="">在光标处插入引用…</option>
+              {Object.values(project.requirements).map((card) => (
+                <option key={card.id} value={card.id}>
+                  {card.id} · {card.title}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label>
+            正文
+            <textarea
+              ref={area}
+              rows={12}
+              required
+              maxLength={50000}
+              value={draft.body}
+              onChange={(event) =>
+                setDraft({ ...draft, body: event.target.value })
+              }
+            />
+          </label>
+          {draft.id === current?.id && current.version !== draft.version && (
+            <article>
+              <b>
+                {current.title} · v{current.version}
+              </b>
+              <p>{current.body}</p>
+              <button
+                type="button"
+                onClick={() => setDraft({ ...draft, version: current.version })}
+              >
+                核对完成，基于此版本继续修改
+              </button>
+            </article>
+          )}
+          <div className="row">
+            <button className="primary" disabled={busy}>
+              保存文档
+            </button>
+            <button type="button" onClick={() => setDraft(undefined)}>
+              取消
+            </button>
+          </div>
+        </form>
       </section>
-      {current && <section>
-        <div className="row"><small>v{current.version}</small>
-          {editable && <button className="push" onClick={() => setDraft(current)}>编辑文档</button>}
-        </div>
-        <h2>{current.title}</h2>
-        {/* 只按编号解析需求引用，其余文字由 React 转义，不执行用户输入的 HTML。 */}
-        {current.body.split(/(\[REQ-\d+\])/g).map((part,index) => {
-          if (index % 2 === 0) return part.trim() && <p key={index}>{part.trim()}</p>
-          const card = project.requirements[part.slice(1,-1)]
-          return card ? <article key={index}>
-            <Link href={base+'/requirements/'+card.id}>{card.id} · {card.title} · v{card.version} {card.status === 'DRAFT' && '草稿'}</Link>
-            <p>{card.description}</p>
-            {card.acceptanceCriteria.map((text,order) => <p key={order}>✓ {text}</p>)}
-          </article> : <p key={index}>引用不可用</p>
-        })}
-      </section>}
-    </div>
-  </>
+    );
+
+  return (
+    <>
+      <div className="row">
+        <h1>项目文档</h1>
+        {editable && (
+          <button
+            className="primary push"
+            onClick={() => setDraft({ id: 0, version: 0, title: "", body: "" })}
+          >
+            新建文档
+          </button>
+        )}
+      </div>
+      <div className="columns">
+        <section>
+          <h2>团队文档</h2>
+          {project.documents.map((item) => (
+            <button
+              key={item.id}
+              aria-pressed={item.id === current?.id}
+              onClick={() => setSelected(item.id)}
+            >
+              {item.title}
+            </button>
+          ))}
+        </section>
+        {current && (
+          <section>
+            <div className="row">
+              <small>v{current.version}</small>
+              {editable && (
+                <button className="push" onClick={() => setDraft(current)}>
+                  编辑文档
+                </button>
+              )}
+            </div>
+            <h2>{current.title}</h2>
+            {/* 只按编号解析需求引用，其余文字由 React 转义，不执行用户输入的 HTML。 */}
+            {current.body.split(/(\[REQ-\d+\])/g).map((part, index) => {
+              if (index % 2 === 0)
+                return part.trim() && <p key={index}>{part.trim()}</p>;
+              const card = project.requirements[part.slice(1, -1)];
+              return card ? (
+                <article key={index}>
+                  <Link href={base + "/requirements/" + card.id}>
+                    {card.id} · {card.title} · v{card.version}{" "}
+                    {card.status === "DRAFT" && "草稿"}
+                  </Link>
+                  <p>{card.description}</p>
+                  {card.acceptanceCriteria.map((text, order) => (
+                    <p key={order}>✓ {text}</p>
+                  ))}
+                </article>
+              ) : (
+                <p key={index}>引用不可用</p>
+              );
+            })}
+          </section>
+        )}
+      </div>
+    </>
+  );
 }

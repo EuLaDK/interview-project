@@ -1,1 +1,1 @@
-export { default } from '@/features/knowledge/RelationGraph'
+export { default } from "@/features/knowledge/RelationGraph";

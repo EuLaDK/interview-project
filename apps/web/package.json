@@ -6,6 +6,10 @@
     "dev": "next dev",
     "build": "next build",
     "start": "next start",
+    "lint": "biome check",
+    "lint:fix": "biome check --write",
+    "format": "biome format --write",
+    "format:check": "biome format --check",
     "typecheck": "next typegen && tsc --noEmit"
   },
   "dependencies": {
@@ -19,6 +23,7 @@
     "react-dom": "19.3.1"
   },
   "devDependencies": {
+    "@biomejs/biome": "2.6.11",
     "@tailwindcss/turbopack": "4.3.5",
     "@types/node": "^24",
     "@types/react": "^19",
