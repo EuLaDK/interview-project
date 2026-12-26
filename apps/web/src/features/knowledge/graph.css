@@ -1,0 +1,41 @@
+.knowledge-canvas {
+  height: clamp(350px, 52vh, 610px);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  overflow: hidden;
+  background: #f7faf8;
+}
+.knowledge-canvas .react-flow__node {
+  width: 198px;
+  font-size: 14px;
+  border-radius: 10px;
+  padding: 10px;
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}
+.knowledge-canvas .react-flow__node div {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.knowledge-canvas .graph-center {
+  color: white;
+  background: var(--green);
+  border-color: var(--green);
+}
+.knowledge-canvas .graph-selected {
+  box-shadow: 0 0 0 4px #20654a30;
+}
+.knowledge-canvas .react-flow__controls button {
+  padding: 4px;
+}
+.knowledge-canvas .react-flow__edge-text {
+  font-size: 13px;
+}
+.graph-evidence {
+  margin-top: 14px;
+}
+.graph-evidence select {
+  max-width: 100%;
+}

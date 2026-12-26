@@ -146,8 +146,7 @@ small {
 }
 .metrics,
 .columns,
-.board,
-.graph {
+.board {
   display: grid;
   gap: 18px;
   margin: 22px 0;
@@ -188,13 +187,8 @@ small {
   grid-template-columns: 2fr 3fr;
   align-items: start;
 }
-.board,
-.graph {
+.board {
   grid-template-columns: repeat(3, minmax(0, 1fr));
-}
-.graph .primary {
-  grid-column: 1 / -1;
-  justify-self: center;
 }
 article {
   background: #f9fbfa;
@@ -419,8 +413,7 @@ body:has(.directory) {
     grid-template-columns: 1fr 1fr;
   }
   .columns,
-  .board,
-  .graph {
+  .board {
     grid-template-columns: 1fr;
   }
   .list :is(button, a) {

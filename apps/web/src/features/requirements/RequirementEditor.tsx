@@ -134,6 +134,9 @@ export default function RequirementEditor({ id }: { id: string }) {
           ))}
         </>
       )}
+      {editing.id && (
+        <Link href={`${base}/graph?code=${editing.id}`}>查看知识图谱</Link>
+      )}
       {editing.id && project.role !== "Viewer" && (
         <Link href={`${base}/analyses/new?target=${editing.id}`}>
           {editing.status === "DRAFT" ? "提交已保存的草稿审核" : "提出变更"}

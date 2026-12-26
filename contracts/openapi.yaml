@@ -129,6 +129,50 @@ paths:
         '201': { description: 已追加证据或结论 }
         '403': { description: 仅 Owner 可通过或退回 }
         '409': { description: 版本过期或证据不足 }
+  /projects/{projectId}/relations/{code}:
+    parameters:
+      - $ref: '#/components/parameters/ProjectId'
+      - { in: path, name: code, required: true, schema: { type: string } }
+    get:
+      operationId: requirementRelations
+      summary: 查看指定需求版本的方向关系、可读文档引用和公开访谈决策
+      parameters:
+        - { in: query, name: version, required: true, schema: { type: integer, minimum: 1 } }
+      responses:
+        '200':
+          description: 当前版本只返回生效关系，历史版本按两端实际修订取证
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [currentVersion, relations, documents, decision]
+                properties:
+                  currentVersion: { type: integer }
+                  decision: { type: string }
+                  documents:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        id: { type: integer }
+                        title: { type: string }
+                        version: { type: integer }
+                  relations:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        source: { type: string }
+                        sourceVersion: { type: integer }
+                        target: { type: string }
+                        targetVersion: { type: integer }
+                        kind: { enum: [CONTAINS, DEPENDS, IMPLEMENTS, SOURCE, CONFLICT, REPLACES] }
+                        origin: { enum: [REFERENCE, EXAMPLE, REVIEW] }
+                        evidence: { type: string }
+                        confirmed: { type: boolean }
+                        historical: { type: boolean }
+        '400': { description: 缺少有效版本号 }
+        '404': { description: 不可见或该版本不存在 }
   /projects/{projectId}/documents/{id}/versions:
     parameters:
       - $ref: '#/components/parameters/ProjectId'
@@ -139,6 +183,38 @@ paths:
       responses:
         '200': { description: 按版本倒序的标题、正文和版本号 }
         '404': { description: 当前无权查看或文档不存在 }
+  /projects/{projectId}/documents/selection:
+    parameters:
+      - $ref: '#/components/parameters/ProjectId'
+    post:
+      operationId: previewDocumentSelection
+      summary: 用本地规则预览选区建议，仅处理提交的文本，不保存内容
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [action, text]
+              properties:
+                action: { type: string, enum: [polish, extract, propose] }
+                text: { type: string, minLength: 1, maxLength: 4000 }
+      responses:
+        '200':
+          description: 可编辑的建议，需另行确认创建草稿或提交提案
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [title, description, acceptanceCriteria]
+                properties:
+                  title: { type: string }
+                  description: { type: string }
+                  acceptanceCriteria: { type: array, items: { type: string } }
+        '400': { description: 无效选区或操作 }
+        '403': { description: 只读成员不能使用编辑辅助 }
+        '502': { description: 生成建议失败 }
   /projects/{projectId}/documents:
     parameters:
       - $ref: '#/components/parameters/ProjectId'
@@ -724,10 +800,43 @@ components:
             duplicate:
               value: {code: IDEMPOTENCY_CONFLICT, message: 此键已用于其他请求。}
   schemas:
+    DocumentNode:
+      type: object
+      additionalProperties: false
+      required: [type]
+      properties:
+        type: {enum: [doc, paragraph, heading, bulletList, orderedList, listItem, blockquote, codeBlock, horizontalRule, hardBreak, text, requirementBlock]}
+        text: {type: string}
+        attrs:
+          type: object
+          additionalProperties: false
+          properties:
+            level: {type: integer, minimum: 1, maximum: 3}
+            start: {type: integer, minimum: 1}
+            type: {type: 'null'}
+            language: {type: [string, 'null']}
+            requirementId: {type: string, pattern: '^REQ-[0-9]+$'}
+        content: {type: array, items: {$ref: '#/components/schemas/DocumentNode'}}
+        marks:
+          type: array
+          items:
+            type: object
+            required: [type]
+            properties:
+              type: {enum: [bold, italic, strike, underline, code, link]}
+              attrs: {type: object, description: 链接仅接受 HTTP 和 HTTPS 地址}
     DocumentWrite:
       type: object
-      required: [title, body]
+      required: [title]
+      description: 旧版仅传 body。富文本传 formatVersion=1 和 content，纯文本和快照引用版本由服务端生成。已升级的文档拒绝降级写入并返回 409。
+      oneOf:
+        - required: [body]
+          not: {required: [content]}
+        - required: [formatVersion, content]
+          not: {required: [body]}
       properties:
+        formatVersion: {type: integer, const: 1}
+        content: {$ref: '#/components/schemas/DocumentNode'}
         title: { type: string, maxLength: 160 }
         body: { type: string, maxLength: 50000 }
         expectedVersion: { type: integer, description: 编辑时必填 }

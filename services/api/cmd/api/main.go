@@ -12,6 +12,7 @@ import (
 	"traceplan/api/internal/auth"
 	"traceplan/api/internal/document"
 	"traceplan/api/internal/github"
+	"traceplan/api/internal/knowledge"
 	"traceplan/api/internal/middleware"
 	"traceplan/api/internal/permission"
 	"traceplan/api/internal/platform/config"
@@ -51,6 +52,7 @@ func routes(db *gorm.DB) *gin.Engine {
 	approval.Register(api, db)
 	task.Register(api, db)
 	document.Register(api, db)
+	knowledge.Register(api, db)
 	github.Register(api, db)
 	api.GET("", func(ctx *gin.Context) {
 		var data project.Project

@@ -1,11 +1,12 @@
 "use client";
 
-import Link from "next/link";
 import { useSearchParams } from "next/navigation";
-import { useRef, useState } from "react";
+import { useState } from "react";
 import { useProject } from "@/components/layout/ProjectLayout";
 import { request } from "@/lib/api/client";
 import type { ProjectDocument as DocumentData } from "@/types/api";
+import { documentContent } from "./content";
+import DocumentEditor from "./DocumentEditor";
 import DocumentHistory from "./DocumentHistory";
 
 const scopes = {
@@ -23,6 +24,7 @@ export default function ProjectDocument() {
       key={JSON.stringify([base, project.email, query.toString()])}
       requestedId={Number(query.get("id"))}
       requestedVersion={Number(query.get("version"))}
+      snapshot={query.get("snapshot") === "1"}
     />
   );
 }
@@ -30,14 +32,15 @@ export default function ProjectDocument() {
 function DocumentPage({
   requestedId,
   requestedVersion,
+  snapshot,
 }: {
   requestedId: number;
   requestedVersion: number;
+  snapshot: boolean;
 }) {
-  const { base, project, run, busy } = useProject();
+  const { project, run, busy } = useProject();
   const [selected, setSelected] = useState(requestedId);
   const [draft, setDraft] = useState<DocumentData>();
-  const area = useRef<HTMLTextAreaElement>(null);
   const current =
     project.documents.find((item) => item.id === selected) ||
     (selected ? undefined : project.documents[0]);
@@ -62,13 +65,14 @@ function DocumentPage({
         <form
           onSubmit={async (event) => {
             event.preventDefault();
-            const { id, version, title, body } = draft;
+            const { id, version, title } = draft;
             const result = await run(() =>
               request<{ id: number }>(
                 id ? "/documents/" + id : "/documents",
                 {
                   title,
-                  body,
+                  formatVersion: 1,
+                  content: documentContent(draft),
                   expectedVersion: version,
                   ...(draft.manage
                     ? {
@@ -147,61 +151,36 @@ function DocumentPage({
               )}
             </>
           )}
-          <label>
-            插入需求卡片
-            <select
-              value=""
-              onChange={(event) => {
-                const input = area.current;
-                if (!input || !event.target.value) return;
-                const tag = `[${event.target.value}]`;
-                const start = input.selectionStart;
-                setDraft({
-                  ...draft,
-                  body:
-                    draft.body.slice(0, start) +
-                    tag +
-                    draft.body.slice(input.selectionEnd),
-                });
-                requestAnimationFrame(() => {
-                  input.focus();
-                  input.setSelectionRange(
-                    start + tag.length,
-                    start + tag.length,
-                  );
-                });
-              }}
-            >
-              <option value="">在光标处插入引用…</option>
-              {Object.values(project.requirements).map((card) => (
-                <option key={card.id} value={card.id}>
-                  {card.id} · {card.title}
-                </option>
-              ))}
-            </select>
-          </label>
-          <label>
-            正文
-            <textarea
-              ref={area}
-              rows={12}
-              required
-              maxLength={50000}
-              value={draft.body}
-              onChange={(event) =>
-                setDraft({ ...draft, body: event.target.value })
-              }
-            />
-          </label>
+          <DocumentEditor
+            source={draft}
+            onChange={(content) =>
+              setDraft((previous) => previous && { ...previous, content })
+            }
+          />
           {draft.id === current?.id && current.version !== draft.version && (
             <article>
               <b>
                 {current.title} · v{current.version}
               </b>
-              <p>{current.body}</p>
+              <p>
+                继续修改会保留本地正文并采用最新可见范围「
+                {scopes[current.visibility]}」。
+                {current.manage &&
+                  current.readers.length > 0 &&
+                  `指定成员为 ${current.readers.join("、")}`}
+              </p>
+              <DocumentEditor key={current.version} source={current} />
               <button
                 type="button"
-                onClick={() => setDraft({ ...draft, version: current.version })}
+                onClick={() =>
+                  setDraft({
+                    ...draft,
+                    version: current.version,
+                    visibility: current.visibility,
+                    readers: current.readers,
+                    manage: current.manage,
+                  })
+                }
               >
                 核对完成，基于此版本继续修改
               </button>
@@ -283,31 +262,21 @@ function DocumentPage({
                 </p>
               )}
             <DocumentHistory
-              key={`${current.id}-${current.version}`}
+              key={`history-${current.id}-${current.version}-${project.role}`}
               id={current.id}
               version={current.version}
+              initial={
+                requestedId === current.id &&
+                (snapshot || requestedVersion !== current.version)
+                  ? requestedVersion
+                  : 0
+              }
             />
-            {/* 只按编号解析需求引用，其余文字由 React 转义，不执行用户输入的 HTML。 */}
-            {current.body.split(/(\[REQ-\d+\])/g).map((part, index) => {
-              const fragment = `${current.id}-${current.version}-${index}`;
-              if (index % 2 === 0)
-                return part.trim() && <p key={fragment}>{part.trim()}</p>;
-              const card = project.requirements[part.slice(1, -1)];
-              return card ? (
-                <article key={fragment}>
-                  <Link href={base + "/requirements/" + card.id}>
-                    {card.id} · {card.title} · v{card.version}{" "}
-                    {card.status === "DRAFT" && "草稿"}
-                  </Link>
-                  <p>{card.description}</p>
-                  {Array.from(new Set(card.acceptanceCriteria)).map((text) => (
-                    <p key={text}>✓ {text}</p>
-                  ))}
-                </article>
-              ) : (
-                <p key={fragment}>引用不可用</p>
-              );
-            })}
+            {requestedId === current.id && snapshot && <h3>当前正文</h3>}
+            <DocumentEditor
+              key={`reader-${current.id}-${current.version}`}
+              source={current}
+            />
           </section>
         )}
       </div>

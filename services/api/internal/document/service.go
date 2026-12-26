@@ -1,6 +1,7 @@
 package document
 
 import (
+	"encoding/json"
 	"regexp"
 	"strconv"
 	"strings"
@@ -24,6 +25,31 @@ const permitted = ` AND (
 
 const visible = fromMembers + "m.user_id=?" + permitted
 
+// 先筛掉现在不可读的文档，再检查快照当时的受众。历史和图谱必须共用这两个条件。
+const visibleVersions = ` FROM app.document_versions v JOIN allowed a ON v.project_id=a.project_id AND v.document_id=a.id
+ WHERE (v.visibility='PROJECT' OR (v.visibility='MANAGERS' AND a.role IN ('Owner','Admin'))
+ OR (v.visibility IN ('PRIVATE','SELECTED') AND v.author_id=a.user_id)
+ OR (v.visibility='SELECTED' AND a.user_id=ANY(v.readers)))`
+
+type Reference struct {
+	ID      int64  `json:"id"`
+	Title   string `json:"title"`
+	Version int    `json:"version"`
+}
+
+func References(db *gorm.DB, uid, code string, version int, current bool) ([]Reference, error) {
+	items := []Reference{}
+	if current {
+		// 正文中的卡片始终指向最新版，只有查看历史时才使用保存时的版本映射。
+		err := db.Raw("SELECT d.id,d.title,d.version"+visible+" AND strpos(d.body,?)>0 ORDER BY d.id", project.Current(db), uid, "["+code+"]").Scan(&items).Error
+		return items, err
+	}
+	err := db.Raw(`WITH allowed AS (SELECT d.project_id,d.id,m.user_id,m.role`+visible+`)
+ SELECT v.document_id AS id,v.title,v.version`+visibleVersions+` AND v.reference_versions->>CAST(? AS text)=?
+ ORDER BY v.document_id,v.version DESC`, project.Current(db), uid, code, strconv.Itoa(version)).Scan(&items).Error
+	return items, err
+}
+
 // 用同一可见性谓词求受众交集。只有每位参与者都命中时，才取回一次文档正文。
 func Common(db *gorm.DB, participants []string) ([]project.Document, error) {
 	docs := []project.Document{}
@@ -36,7 +62,7 @@ const manages = `(d.author_id=m.user_id OR (d.author_id IS NULL AND m.role='Owne
 
 func List(db *gorm.DB, uid string) ([]project.Document, error) {
 	documents := []project.Document{}
-	err := db.Raw(`SELECT d.id,d.title,d.body,d.version,d.visibility,COALESCE(`+manages+`,false) AS manage,
+	err := db.Raw(`SELECT d.id,d.title,d.body,d.version,d.visibility,d.format_version,d.content,COALESCE(`+manages+`,false) AS manage,
  CASE WHEN `+manages+` THEN COALESCE((SELECT json_agg(u.email ORDER BY u.email)
  FROM app.document_readers r JOIN app.users u ON u.id=r.user_id
  WHERE r.project_id=d.project_id AND r.document_id=d.id),'[]') ELSE '[]' END AS readers`+visible+" ORDER BY d.id", project.Current(db), uid).Scan(&documents).Error
@@ -44,6 +70,7 @@ func List(db *gorm.DB, uid string) ([]project.Document, error) {
 }
 
 func Register(api *gin.RouterGroup, db *gorm.DB) {
+	api.POST("/documents/selection", previewSelection)
 	api.GET("/documents/:id/versions", func(c *gin.Context) {
 		id, err := strconv.ParseInt(c.Param("id"), 10, 64)
 		if err != nil || id < 1 {
@@ -52,17 +79,17 @@ func Register(api *gin.RouterGroup, db *gorm.DB) {
 		}
 		conn := db.WithContext(c.Request.Context())
 		type revision struct {
-			Title   string `json:"title"`
-			Body    string `json:"body"`
-			Version int    `json:"version"`
+			FormatVersion     int             `json:"formatVersion"`
+			Content           json.RawMessage `json:"content,omitempty" gorm:"type:jsonb"`
+			ReferenceVersions map[string]int  `json:"referenceVersions" gorm:"serializer:json"`
+			Title             string          `json:"title"`
+			Body              string          `json:"body"`
+			Version           int             `json:"version"`
 		}
 		items := []revision{}
 		// 同时检查当前授权与历史受众。后来公开的文档不能带出原来的私人版本。
 		err = conn.Raw(`WITH allowed AS (SELECT d.project_id,d.id,m.user_id,m.role`+visible+` AND d.id=?)
- SELECT v.title,v.body,v.version FROM app.document_versions v JOIN allowed a ON v.project_id=a.project_id AND v.document_id=a.id
- WHERE v.visibility='PROJECT' OR (v.visibility='MANAGERS' AND a.role IN ('Owner','Admin'))
- OR (v.visibility IN ('PRIVATE','SELECTED') AND v.author_id=a.user_id)
- OR (v.visibility='SELECTED' AND a.user_id=ANY(v.readers))
+ SELECT v.title,v.body,v.version,v.content,v.format_version,v.reference_versions`+visibleVersions+`
  ORDER BY v.version DESC`, project.Current(conn), c.GetString("userID"), id).Scan(&items).Error
 		if httpapi.DatabaseError(c, err) {
 			return
@@ -75,6 +102,8 @@ func Register(api *gin.RouterGroup, db *gorm.DB) {
 	})
 	save := func(ctx *gin.Context) {
 		input, ok := httpapi.Bind[struct {
+			FormatVersion   int
+			Content         json.RawMessage
 			Title, Body     string
 			ExpectedVersion int
 			Visibility      string
@@ -84,6 +113,17 @@ func Register(api *gin.RouterGroup, db *gorm.DB) {
 			return
 		}
 		input.Title = strings.TrimSpace(input.Title)
+		if input.FormatVersion == 1 && input.Body == "" {
+			var err error
+			input.Body, input.Content, err = normalize(input.Content)
+			if err != nil {
+				httpapi.Fail(ctx, 400, "INVALID_CONTENT", err.Error())
+				return
+			}
+		} else if input.FormatVersion != 0 || input.Content != nil {
+			httpapi.Fail(ctx, 400, "INVALID_FORMAT", "请提交一种受支持的文档格式")
+			return
+		}
 		if !httpapi.Valid(input.Title, 160) || !httpapi.Valid(input.Body, 50000) {
 			httpapi.Fail(ctx, 400, "INVALID", "请检查标题和文档正文")
 			return
@@ -137,11 +177,12 @@ func Register(api *gin.RouterGroup, db *gorm.DB) {
 			}
 			if !creating {
 				var old struct {
-					Version    int
-					Visibility string
-					Manage     bool
+					FormatVersion int
+					Version       int
+					Visibility    string
+					Manage        bool
 				}
-				result := tx.Raw("SELECT d.version,d.visibility,COALESCE("+manages+",false) AS manage"+visible+" AND d.id=? FOR UPDATE OF d", pid, uid, id).Scan(&old)
+				result := tx.Raw("SELECT d.version,d.format_version,d.visibility,COALESCE("+manages+",false) AS manage"+visible+" AND d.id=? FOR UPDATE OF d", pid, uid, id).Scan(&old)
 				if result.Error != nil {
 					return result.Error
 				}
@@ -155,8 +196,13 @@ func Register(api *gin.RouterGroup, db *gorm.DB) {
 					httpapi.Fail(ctx, 409, "VERSION_CONFLICT", "文档已更新，请对照当前内容修改")
 					return gorm.ErrInvalidData
 				}
+				// 纯文本投影无法表达链接、层级和标记。旧客户端不能将已升级的内容降级覆盖。
+				if input.FormatVersion < old.FormatVersion {
+					httpapi.Fail(ctx, 409, "FORMAT_CONFLICT", "文档已升级为富文本，请刷新编辑器后再保存")
+					return gorm.ErrInvalidData
+				}
 				if input.Visibility == "" && input.Readers == nil {
-					if err := tx.Exec("UPDATE app.documents SET title=?,body=?,version=version+1 WHERE project_id=? AND id=?", input.Title, input.Body, pid, id).Error; err != nil {
+					if err := tx.Exec("UPDATE app.documents SET title=?,body=?,format_version=?,content=?::jsonb,version=version+1 WHERE project_id=? AND id=?", input.Title, input.Body, input.FormatVersion, input.Content, pid, id).Error; err != nil {
 						return err
 					}
 					return snapshot(tx)
@@ -177,11 +223,11 @@ func Register(api *gin.RouterGroup, db *gorm.DB) {
 				return fail(400, "请核对指定成员")
 			}
 			if creating {
-				if err := tx.Raw("INSERT INTO app.documents(project_id,title,body,author_id,visibility) VALUES (?,?,?,?,?) RETURNING id", pid, input.Title, input.Body, uid, input.Visibility).Scan(&id).Error; err != nil {
+				if err := tx.Raw("INSERT INTO app.documents(project_id,title,body,author_id,visibility,format_version,content) VALUES (?,?,?,?,?,?,?::jsonb) RETURNING id", pid, input.Title, input.Body, uid, input.Visibility, input.FormatVersion, input.Content).Scan(&id).Error; err != nil {
 					return err
 				}
 			} else {
-				if err := tx.Exec("UPDATE app.documents SET title=?,body=?,visibility=?,author_id=COALESCE(author_id,?),version=version+1 WHERE project_id=? AND id=?", input.Title, input.Body, input.Visibility, uid, pid, id).Error; err != nil {
+				if err := tx.Exec("UPDATE app.documents SET title=?,body=?,format_version=?,content=?::jsonb,visibility=?,author_id=COALESCE(author_id,?),version=version+1 WHERE project_id=? AND id=?", input.Title, input.Body, input.FormatVersion, input.Content, input.Visibility, uid, pid, id).Error; err != nil {
 					return err
 				}
 				if err := tx.Exec("DELETE FROM app.document_readers WHERE project_id=? AND document_id=?", pid, id).Error; err != nil {

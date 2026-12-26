@@ -59,6 +59,13 @@ export default function ImpactReport({ analysisId }: { analysisId: string }) {
               </small>
               <h2>{report.proposedDescription}</h2>
               <Recheck report={report} />
+              {["READY", "WAITING"].includes(report.status) && (
+                <Link
+                  href={`${base}/graph?code=${report.requirementId}&version=${report.baseVersion}&preview=${report.id}`}
+                >
+                  预览关系变化
+                </Link>
+              )}
               <p>
                 <Link
                   href={`${base}/requirements/${report.requirementId}?version=${report.baseVersion}`}

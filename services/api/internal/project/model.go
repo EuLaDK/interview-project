@@ -1,5 +1,7 @@
 package project
 
+import "encoding/json"
+
 type Card struct {
 	ID          string   `json:"id"`
 	Version     int      `json:"version"`
@@ -75,13 +77,15 @@ type Task struct {
 }
 
 type Document struct {
-	Visibility string   `json:"visibility"`
-	Manage     bool     `json:"manage"`
-	Readers    []string `json:"readers" gorm:"serializer:json"`
-	ID         int64    `json:"id"`
-	Title      string   `json:"title"`
-	Body       string   `json:"body"`
-	Version    int      `json:"version"`
+	FormatVersion int             `json:"formatVersion"`
+	Content       json.RawMessage `json:"content,omitempty" gorm:"type:jsonb"`
+	Visibility    string          `json:"visibility"`
+	Manage        bool            `json:"manage"`
+	Readers       []string        `json:"readers" gorm:"serializer:json"`
+	ID            int64           `json:"id"`
+	Title         string          `json:"title"`
+	Body          string          `json:"body"`
+	Version       int             `json:"version"`
 }
 
 type Project struct {

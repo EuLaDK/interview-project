@@ -1,0 +1,95 @@
+.revision-change {
+  max-height: 320px;
+  overflow: auto;
+  white-space: pre-wrap;
+}
+.revision-change del,
+.revision-change ins {
+  display: inline;
+  padding: 0 2px;
+}
+.revision-change del {
+  background: #fde8e6;
+  color: #963c36;
+}
+.revision-change ins {
+  background: #dff3e6;
+  color: #155942;
+}
+.selection-menu {
+  display: flex;
+  background: white;
+  padding: 4px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  box-shadow: 0 4px 16px #16382624;
+}
+.rich-doc .tiptap {
+  overflow-wrap: anywhere;
+  line-height: 1.85;
+}
+.rich-doc [contenteditable="true"] {
+  min-height: 280px;
+  padding: 22px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  margin: 16px 0;
+}
+.rich-doc [contenteditable="true"]:focus {
+  outline: 2px solid var(--green);
+}
+.rich-doc .tiptap p {
+  margin: 0.4em 0;
+  color: inherit;
+}
+.rich-doc .tiptap ul {
+  list-style: disc;
+  padding-left: 2em;
+}
+.rich-doc .tiptap ol {
+  list-style: decimal;
+  padding-left: 2em;
+}
+.rich-doc .tiptap blockquote {
+  border-left: 3px solid var(--green);
+  padding-left: 16px;
+}
+.rich-doc .tiptap pre {
+  padding: 16px;
+  background: #f0f5f2;
+  border-radius: 10px;
+  white-space: pre-wrap;
+}
+.rich-doc .tiptap p a {
+  display: inline;
+  padding: 0;
+  text-decoration: underline;
+}
+.rich-doc .requirement-node {
+  margin: 14px 0;
+}
+.rich-doc .requirement-node article {
+  border-left: 3px solid var(--green);
+  background: #f8fbf9;
+}
+.rich-doc .requirement-node .filters {
+  margin-bottom: 0;
+  font-size: 13px;
+}
+.rich-doc .ProseMirror-selectednode {
+  outline: 2px solid var(--green);
+  border-radius: 12px;
+}
+.doc-tools {
+  gap: 4px;
+  background: #f3f7f5;
+  padding: 6px;
+  border-radius: 10px;
+}
+.doc-commands {
+  max-height: 190px;
+  overflow: auto;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+}

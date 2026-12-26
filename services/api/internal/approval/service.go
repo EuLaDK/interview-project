@@ -6,6 +6,7 @@ import (
 	"gorm.io/gorm"
 	"time"
 	"traceplan/api/internal/analysis"
+	"traceplan/api/internal/knowledge"
 	"traceplan/api/internal/permission"
 	"traceplan/api/internal/project"
 	"traceplan/api/internal/requirement"
@@ -94,6 +95,9 @@ func Decide(tx *gorm.DB, id, key string, version int, userID, reason string) (js
 			return nil, err
 		}
 		versions[card.ID] = card.Version
+	}
+	if err := knowledge.Refresh(tx, *report); err != nil {
+		return nil, err
 	}
 	report.Approved = time.Now().UTC().Format(time.RFC3339)
 	report.ApprovedBy = actor.Email

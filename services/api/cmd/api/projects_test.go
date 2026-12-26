@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 	"traceplan/api/internal/analysis"
+	"traceplan/api/internal/knowledge"
 	"traceplan/api/internal/platform/database"
 	"traceplan/api/internal/project"
 )
@@ -89,9 +90,27 @@ func TestPrivateProjects(test *testing.T) {
 		test.Fatal("同编号读取串项目")
 	}
 	call("PATCH", path+cardPath, `{"description":"越权"}`, 403)
+	rich := `{"title":"引用","formatVersion":1,"content":{"type":"doc","content":[{"type":"requirementBlock","attrs":{"requirementId":"REQ-008"}}]}}`
+	call("POST", path+"/documents", rich, 403)
+	call("POST", path+"/documents/selection", `{"action":"extract","text":"正文"}`, 403)
 	session = alice
+	call("POST", path+"/documents/selection", `{"action":"publish","text":"正文"}`, 400)
+	call("POST", path+"/documents/selection", `{"action":"extract","text":" "}`, 400)
+	preview := string(call("POST", path+"/documents/selection", `{"action":"extract","text":"限制重试。验收标准：最多三次"}`, 200))
+	if !strings.Contains(preview, `"acceptanceCriteria":["最多三次。"]`) {
+		test.Fatal("选区提取没有返回原文中的验收条件")
+	}
 	// 即使后来升为管理员，成员也不能从项目响应或编辑接口读取私人文档。
 	docs := path + "/documents"
+	// 编号存在于演示项目，却不属于当前项目。
+	call("POST", docs, rich, 400)
+	// 新格式保存后旧客户端即使有正确版本号，也不应丢掉卡片节点。
+	upgraded := decodeResult[struct{ ID int64 }](test, call("POST", docs, strings.Replace(strings.Replace(rich, "REQ-008", "REQ-001", 1), `"title":"引用"`, `"title":"引用","visibility":"PRIVATE"`, 1), 201))
+	upgradedPath := fmt.Sprintf("%s/%d", docs, upgraded.ID)
+	call("PATCH", upgradedPath, `{"title":"覆盖","body":"纯文本","expectedVersion":1}`, 409)
+	if !strings.Contains(string(call("GET", upgradedPath+"/versions", "", 200)), "requirementBlock") {
+		test.Fatal("降级请求覆盖了富文本快照")
+	}
 	createDoc := func(scope, extra string) string {
 		result := decodeResult[struct{ ID int64 }](test, call("POST", docs, `{"title":"`+scope+`","body":"受限正文 [REQ-001]","visibility":"`+scope+`"`+extra+`}`, 201))
 		return fmt.Sprintf("%s/%d", docs, result.ID)
@@ -126,6 +145,13 @@ func TestPrivateProjects(test *testing.T) {
 	visibleDocs := func() []project.Document {
 		return decodeResult[project.Project](test, call("GET", path, "", 200)).Documents
 	}
+	graphURL := path + "/relations/REQ-001?version=1"
+	graph := string(call("GET", graphURL, "", 200))
+	if !strings.Contains(graph, "SELECTED") || strings.Contains(graph, "PRIVATE") || strings.Contains(graph, "MANAGERS") {
+		test.Fatal("图谱未按当前成员范围过滤引用")
+	}
+	call("GET", path+"/relations/REQ-001?version=999", "", 404)
+	call("GET", path+"/relations/REQ-001?version=0", "", 400)
 	if items := visibleDocs(); len(items) != 1 || items[0].Title != "SELECTED" || len(items[0].Readers) > 0 || items[0].Manage {
 		test.Fatal("指定成员看到不应公开的文档或名单")
 	}
@@ -184,6 +210,9 @@ func TestPrivateProjects(test *testing.T) {
 	if len(visibleDocs()) != 0 {
 		test.Fatal("重新加入恢复了已撤销的文档授权")
 	}
+	if !strings.Contains(string(call("GET", graphURL, "", 200)), `"documents":[]`) {
+		test.Fatal("图谱泄露已撤权文档")
+	}
 	if string(call("GET", chat+"?audience=selected", "", 200)) != "[]" {
 		test.Fatal("重新加入恢复了旧会话授权")
 	}
@@ -191,6 +220,7 @@ func TestPrivateProjects(test *testing.T) {
 	call("POST", path+"/members", `{"email":"bob@example.test","role":"Remove"}`, 200)
 	session = bob
 	call("GET", path+cardPath+"?version=1", "", 404)
+	call("GET", graphURL, "", 404)
 	call("GET", path, "", 404)
 	if string(call("GET", "/inbox", "", 200)) != "[]" {
 		test.Fatal("撤权后仍有其他项目的待办")
@@ -219,6 +249,15 @@ func TestPrivateProjects(test *testing.T) {
 	publish("REQ-001", "乙的私有草稿")
 	call("POST", other+"/requirements", `{"title":"关联项","description":"参考 [REQ-001]"}`, 201)
 	report := publish("REQ-002", "参考 [REQ-001]")
+	for _, code := range []string{"REQ-001", "REQ-002"} {
+		links := decodeResult[struct{ Relations []knowledge.Relation }](test, call("GET", other+"/relations/"+code+"?version=2", "", 200)).Relations
+		if len(links) != 1 || links[0].Source != "REQ-002" || links[0].Target != "REQ-001" || links[0].SourceVersion != 2 || links[0].TargetVersion != 2 || !links[0].Confirmed || links[0].Historical {
+			test.Fatalf("双向查询没有返回正确的有向边 %+v", links)
+		}
+		if !strings.Contains(string(call("GET", other+"/relations/"+code+"?version=1", "", 200)), `"relations":[]`) {
+			test.Fatal("草稿历史混入了新关系")
+		}
+	}
 	if len(report.Findings) != 1 || report.Findings[0].Quote != "乙的私有草稿" || report.Findings[0].Version != 2 || !strings.Contains(report.Findings[0].Reason, "新增引用") {
 		test.Fatalf("引用错误 %+v", report)
 	}

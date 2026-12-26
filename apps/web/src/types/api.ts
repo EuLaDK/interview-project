@@ -63,6 +63,8 @@ export type Task = {
 };
 
 export type ProjectDocument = {
+  formatVersion?: number;
+  content?: import("@tiptap/react").JSONContent;
   visibility: "PROJECT" | "MANAGERS" | "PRIVATE" | "SELECTED";
   readers: string[];
   manage: boolean;

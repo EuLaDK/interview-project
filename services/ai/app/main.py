@@ -3,10 +3,12 @@ import psycopg
 from app.index import Event, cached, configured_dsn, connect, consume
 
 from app.api.routes.analyses import router
+from app.api.routes.documents import router as document_router
 from app.retrieval import Search, rank
 
 app = FastAPI(title="循迹 · 本地规则模拟")
 app.include_router(router)
+app.include_router(document_router)
 
 
 @app.post("/search")
