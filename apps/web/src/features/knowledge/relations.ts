@@ -1,7 +1,7 @@
 import type { Card } from "@/features/requirements/types";
 import type { Project, ProjectDocument, Report } from "@/types/api";
 
-const kinds = {
+export const kinds = {
   CONTAINS: "包含",
   DEPENDS: "依赖",
   IMPLEMENTS: "实现",
@@ -15,12 +15,17 @@ export type GraphData = {
   documents: Pick<ProjectDocument, "id" | "title" | "version">[];
   decision: string;
   relations: {
+    id: number;
+    proposer?: string;
+    reviewer?: string;
+    closedBy?: string;
+    closeReason?: string;
     source: string;
     sourceVersion: number;
     target: string;
     targetVersion: number;
     kind: keyof typeof kinds;
-    origin: "REFERENCE" | "EXAMPLE" | "REVIEW";
+    origin: "REFERENCE" | "EXAMPLE" | "REVIEW" | "MANUAL";
     confirmed: boolean;
     historical: boolean;
     evidence: string;
@@ -50,6 +55,8 @@ export function neighbors(
   const formal = history ? "历史" : "有效";
   const existing = new Set<string>();
   for (const relation of graph.relations) {
+    // 驳回记录仅供审计，曾经生效的旧边只在历史图中展示。
+    if (relation.historical && (!history || !relation.confirmed)) continue;
     const incoming = relation.target === card.id;
     const code = incoming ? relation.source : relation.target;
     const version = incoming ? relation.sourceVersion : relation.targetVersion;
@@ -65,7 +72,7 @@ export function neighbors(
     if (explicit) existing.add(code);
     const review = relation.origin === "REVIEW";
     result.push({
-      id: `${relation.kind}-${relation.source}-${relation.sourceVersion}-${relation.target}-${relation.targetVersion}`,
+      id: `relation-${relation.id}`,
       incoming,
       title: `${code} v${version} · ${other.title}`,
       label: kinds[relation.kind],
@@ -73,11 +80,13 @@ export function neighbors(
         ? "历史"
         : !relation.confirmed
           ? "待复核"
-          : preview && explicit
-            ? preview.proposedDescription.includes(`[${code}]`)
-              ? "保留"
-              : "可能失效"
-            : formal,
+          : preview && relation.origin === "MANUAL"
+            ? "可能失效"
+            : preview && explicit
+              ? preview.proposedDescription.includes(`[${code}]`)
+                ? "保留"
+                : "可能失效"
+              : formal,
       evidence: review
         ? `由 ${relation.evidence} 同组批准发布。\n${other.description}`
         : relation.evidence,

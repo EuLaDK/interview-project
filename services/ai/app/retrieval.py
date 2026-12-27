@@ -7,6 +7,12 @@ from typing import Literal
 from pydantic import BaseModel, Field
 
 
+class SearchLink(BaseModel):
+    source: str
+    target: str
+    kind: str
+
+
 class Search(BaseModel):
     query: str = Field(min_length=1, max_length=300)
     sources: dict[str, str]
@@ -14,6 +20,20 @@ class Search(BaseModel):
     limit: int = Field(default=8, ge=1, le=50)
     project: str = ""
     versions: dict[str, int] = Field(default_factory=dict)
+    links: list[SearchLink] | None = None
+
+
+def visible_pairs(search: Search) -> list[tuple[str, str]]:
+    # Go 明确传入空数组时没有可用关系。只有离线评测的旧样本允许从文字推断引用。
+    if search.links is not None:
+        pairs = {(link.source, link.target) for link in search.links}
+    elif not search.project:
+        pairs = {(code, target) for code, text in search.sources.items()
+                 for target in re.findall(r"\[(REQ-\d+)\]", text)}
+    else:
+        return []
+    return sorted((source, target) for source, target in pairs
+                  if source != target and source in search.sources and target in search.sources)
 
 
 def features(text: str) -> dict[str, int]:
@@ -62,14 +82,11 @@ def rank(search: Search, cached: dict | None = None) -> list[dict]:
     if search.mode == "hybrid":
         # 只从直接命中的节点扩展一跳，互引不会放大分值，未知和受限编号不进入图。
         seeds = scores.copy()
-        for code, text in sorted(sources.items()):
-            for target in re.findall(r"\[(REQ-\d+)\]", text):
-                if target not in sources:
-                    continue
-                for start, end in ((code, target), (target, code)):
-                    candidate = seeds.get(start, 0) * 0.55
-                    if candidate > scores.get(end, 0):
-                        scores[end], via[end] = candidate, start
+        for code, target in visible_pairs(search):
+            for start, end in ((code, target), (target, code)):
+                candidate = seeds.get(start, 0) * 0.55
+                if candidate > scores.get(end, 0):
+                    scores[end], via[end] = candidate, start
     order = sorted(scores, key=lambda code: (-scores[code], code))
     return [{"code": code, "score": round(scores[code], 6), "via": via.get(code, "")}
             for code in order[:search.limit]]

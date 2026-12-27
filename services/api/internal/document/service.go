@@ -70,7 +70,8 @@ func List(db *gorm.DB, uid string) ([]project.Document, error) {
 }
 
 func Register(api *gin.RouterGroup, db *gorm.DB) {
-	api.POST("/documents/selection", previewSelection)
+	registerComments(api, db)
+	api.POST("/documents/selection", func(ctx *gin.Context) { previewSelection(ctx, db.WithContext(ctx.Request.Context())) })
 	api.GET("/documents/:id/versions", func(c *gin.Context) {
 		id, err := strconv.ParseInt(c.Param("id"), 10, 64)
 		if err != nil || id < 1 {

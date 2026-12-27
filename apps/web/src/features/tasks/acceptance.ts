@@ -23,20 +23,20 @@ export type AcceptanceEvent = {
 
 // 后端按新到旧排序。新的证据需要重新核对，历史结论仍保留在每项标准的时间线里。
 export function result(events: AcceptanceEvent[]) {
-  const ci = new Set<string>();
-  for (const item of events) {
-    // 同一个 PR 只看最近一次 CI。恢复成功后应继续检查业务证据。
-    if (item.kind === "CI") {
-      if (ci.has(item.pullUrl)) continue;
-      ci.add(item.pullUrl);
-      if (item.outcome === "FAILURE") return "存在失败记录，需人工判断";
-      continue;
-    }
-    if (item.outcome === "FAILURE") return "存在失败记录，需人工判断";
-    if (item.kind === "TEST") return "测试记录待核对";
-    if (item.kind === "MANUAL") return "人工验证待核对";
-    return evidenceLabels[item.kind];
-  }
+  const latest = events[0];
+  if (latest?.kind === "PASS" || latest?.kind === "RETURN")
+    return evidenceLabels[latest.kind];
+  // 新提交的成功记录不能遮住其他 PR 仍未解决的失败。
+  if (
+    summarize(events).some((group) =>
+      group.entries.some((entry) => entry.outcome === "FAILURE"),
+    )
+  )
+    return "存在失败记录，需人工判断";
+  const item = events.find((entry) => entry.kind !== "CI");
+  if (item?.kind === "TEST") return "测试记录待核对";
+  if (item?.kind === "MANUAL") return "人工验证待核对";
+  if (item?.kind === "CODE") return evidenceLabels.CODE;
   return "证据不足";
 }
 

@@ -1,8 +1,9 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { useProject } from "@/components/layout/ProjectLayout";
 import { request } from "@/lib/api/client";
+import ModelUsage from "./ModelUsage";
 
 type Member = { email: string; role: string };
 
@@ -10,11 +11,14 @@ export default function SettingsPanel() {
   const { project, busy, run } = useProject();
   const [members, setMembers] = useState<Member[]>([]);
   const [error, setError] = useState("");
-  const load = () => request<Member[]>("/members").then(setMembers);
+  const load = useCallback(
+    () => request<Member[]>("/members").then(setMembers),
+    [],
+  );
   useEffect(() => {
     if (project.role === "Owner")
       load().catch((error) => setError(error.message));
-  }, [project.role]);
+  }, [project.role, load]);
   if (project.role !== "Owner") return <p>仅项目负责人可管理权限。</p>;
   return (
     <section>
@@ -45,7 +49,7 @@ export default function SettingsPanel() {
             <option value="Remove">移除项目权限</option>
           </select>
         </label>
-        <button className="primary" disabled={busy}>
+        <button type="submit" className="primary" disabled={busy}>
           保存权限
         </button>
       </form>
@@ -55,6 +59,7 @@ export default function SettingsPanel() {
           {member.email} · {member.role}
         </article>
       ))}
+      <ModelUsage />
     </section>
   );
 }

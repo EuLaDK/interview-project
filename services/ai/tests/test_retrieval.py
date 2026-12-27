@@ -7,6 +7,15 @@ from app.retrieval import Search, rank
 
 
 class RetrievalTests(unittest.TestCase):
+    def test_confirmed_edges_override_text(self):
+        data = {"query": "导入", "sources": {"A": "导入 [REQ-002]", "REQ-002": "历史", "B": "邮件", "C": "短信"}}
+        self.assertEqual([item["code"] for item in rank(Search(**data, links=[]))], ["A"])
+        links = [{"source": source, "target": target, "kind": "SOURCE"}
+                 for source, target in [("B", "A"), ("C", "B"), ("D", "A"), ("B", "A")]]
+        hits = rank(Search(**data, links=links))
+        self.assertEqual([(item["code"], item["via"]) for item in hits], [("A", ""), ("B", "A")])
+        self.assertEqual(len(rank(Search(**data, project="scoped"))), 1)
+
     def test_graph_is_visible_and_one_hop(self):
         sources = {"REQ-001": "导入成员 [REQ-999]", "REQ-002": "依赖 [REQ-001]",
                    "REQ-003": "引用 [REQ-002]"}

@@ -42,6 +42,7 @@ var missing = errors.New("missing evidence")
 var pullLink = regexp.MustCompile(`^https://github\.com/[a-zA-Z0-9-]{1,39}/[a-zA-Z0-9_-][a-zA-Z0-9_.-]{0,99}/pull/[1-9][0-9]{0,17}$`)
 
 func Register(api *gin.RouterGroup, db *gorm.DB) {
+	api.GET("/requirements/:id/acceptance/summary", summarizeAcceptance(db))
 	api.GET("/acceptance", func(ctx *gin.Context) {
 		conn := db.WithContext(ctx.Request.Context())
 		events := []event{}

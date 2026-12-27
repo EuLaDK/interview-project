@@ -7,6 +7,7 @@ import { useProject } from "@/components/layout/ProjectLayout";
 import type { Card } from "@/features/requirements/types";
 import { request } from "@/lib/api/client";
 import GraphCanvas from "./GraphCanvas";
+import RelationManager from "./RelationManager";
 import { type GraphData, neighbors } from "./relations";
 
 export default function RelationGraph() {
@@ -97,7 +98,6 @@ function VersionGraph({
   // 切换版本或焦点刷新时重新授权。迟到的旧响应不能覆盖新视图。
   useEffect(() => {
     let active = true;
-    setData(undefined);
     setError("");
     request<GraphData>(`/relations/${card.id}?version=${card.version}`)
       .then((graph) => {
@@ -214,6 +214,7 @@ function VersionGraph({
           )}
         </div>
       </section>
+      {!preview && <RelationManager card={card} graph={data} />}
     </>
   );
 }

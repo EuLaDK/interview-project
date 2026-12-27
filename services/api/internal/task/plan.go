@@ -12,11 +12,12 @@ import (
 )
 
 var (
-	errChanged = errors.New("任务已更新，请重新打开任务")
-	errBlocked = errors.New("存在未完成的前置任务，请先完成前置任务或将后续任务退回待处理")
-	errCycle   = errors.New("前置任务无效、重复或形成循环")
-	errPlan    = errors.New("需求未确认、来源已变更或该版本已规划，请刷新看板")
-	errItem    = errors.New("请检查任务名称和项目负责人")
+	errPlanPermission = errors.New("规划权限已变化")
+	errChanged        = errors.New("任务已更新，请重新打开任务")
+	errBlocked        = errors.New("存在未完成的前置任务，请先完成前置任务或将后续任务退回待处理")
+	errCycle          = errors.New("前置任务无效、重复或形成循环")
+	errPlan           = errors.New("需求未确认、来源已变更或该版本已规划，请刷新看板")
+	errItem           = errors.New("请检查任务名称和项目负责人")
 )
 
 func taskError(c *gin.Context, err error) bool {
@@ -93,6 +94,7 @@ type plan struct {
 }
 
 func registerPlan(api *gin.RouterGroup, db *gorm.DB) {
+	api.POST("/task-plans/preview", suggestPlan(db))
 	api.POST("/task-plans", func(c *gin.Context) {
 		if !permission.CanApprove(c.GetString("role")) {
 			httpapi.Fail(c, 403, "FORBIDDEN", "仅项目负责人和管理员可确认规划")
@@ -110,7 +112,24 @@ func registerPlan(api *gin.RouterGroup, db *gorm.DB) {
 		if p.RootID == 0 {
 			created++
 		}
-		err := db.WithContext(c.Request.Context()).Transaction(p.apply)
+		err := db.WithContext(c.Request.Context()).Transaction(func(tx *gorm.DB) error {
+			if err := lockProject(tx); err != nil {
+				return err
+			}
+			// 确认时重新锁定操作者的成员行，防止预览期间管理员被降权后继续写入。
+			var role string
+			if err := tx.Raw("SELECT role FROM app.project_members WHERE project_id=? AND user_id=? FOR SHARE", project.Current(tx), c.GetString("userID")).Scan(&role).Error; err != nil {
+				return err
+			}
+			if !permission.CanApprove(role) {
+				return errPlanPermission
+			}
+			return p.apply(tx)
+		})
+		if errors.Is(err, errPlanPermission) {
+			httpapi.Fail(c, 403, "FORBIDDEN", "规划权限已变化")
+			return
+		}
 		if !taskError(c, err) {
 			c.JSON(201, gin.H{"rootId": p.RootID, "created": created})
 		}
@@ -122,9 +141,6 @@ func (p *plan) apply(tx *gorm.DB) error {
 	p.TargetRelease = strings.TrimSpace(p.TargetRelease)
 	if (p.Iteration != "" && !httpapi.Valid(p.Iteration, 64)) || (p.TargetRelease != "" && !httpapi.Valid(p.TargetRelease, 64)) {
 		return errItem
-	}
-	if err := lockProject(tx); err != nil {
-		return err
 	}
 	pid := project.Current(tx)
 	var valid bool

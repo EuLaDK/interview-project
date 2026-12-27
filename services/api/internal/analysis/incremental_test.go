@@ -22,7 +22,7 @@ func TestIncrementalRiskStillRequiresAnswer(t *testing.T) {
 	old := ruleInputs{Rules: ruleVersion, Versions: map[string]int{"REQ-002": 1}, Findings: []project.Finding{
 		{Source: "REQ-002", Quote: "仅接受邮箱", Kind: "CONFLICT", Reason: "登录方式冲突", Decision: "不应沿用", Reviewer: "旧审批人"},
 	}}
-	if err := analyze(&report, cards, false, &old); err != nil {
+	if err := analyze(nil, &report, cards, false, &old); err != nil {
 		t.Fatal(err)
 	}
 	if report.Status != "WAITING" || report.Findings[0].Decision != "" || report.Findings[0].Reviewer != "" || len(report.Groups[0].Blocked) != 1 {

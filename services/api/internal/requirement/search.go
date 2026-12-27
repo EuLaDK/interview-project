@@ -2,12 +2,14 @@ package requirement
 
 import (
 	"maps"
+	"slices"
 	"strconv"
 	"strings"
 
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
 	"traceplan/api/internal/document"
+	"traceplan/api/internal/knowledge"
 	"traceplan/api/internal/platform/aiclient"
 	"traceplan/api/internal/platform/httpapi"
 	"traceplan/api/internal/project"
@@ -85,6 +87,13 @@ func registerSearch(api *gin.RouterGroup, db *gorm.DB) {
 		if httpapi.DatabaseError(c, err) {
 			return
 		}
+		links := []knowledge.SearchLink{}
+		if mode == "hybrid" && audience != "supplement" {
+			links, err = knowledge.SearchLinks(conn, cards, versions)
+			if httpapi.DatabaseError(c, err) {
+				return
+			}
+		}
 		sources := map[string]string{}
 		for code := range versions {
 			sources[code] = SearchText(cards[code])
@@ -94,7 +103,7 @@ func registerSearch(api *gin.RouterGroup, db *gorm.DB) {
 			Score     float64
 		}{}
 		if len(sources) > 0 {
-			err = aiclient.Post(c.Request.Context(), "search", gin.H{"query": query, "mode": mode, "project": project.Current(conn), "sources": sources, "versions": versions}, &hits)
+			err = aiclient.Post(conn, "search", gin.H{"query": query, "mode": mode, "project": project.Current(conn), "sources": sources, "versions": versions, "links": links}, &hits)
 			if err != nil || hits == nil || len(hits) > 8 {
 				httpapi.Fail(c, 503, "SEARCH_FAILED", "检索暂不可用，可继续使用列表筛选")
 				return
@@ -121,6 +130,16 @@ func registerSearch(api *gin.RouterGroup, db *gorm.DB) {
 			httpapi.Fail(c, 409, "STALE", "资料已更新，请重新检索")
 			return
 		}
+		if mode == "hybrid" && audience != "supplement" {
+			latest, err := knowledge.SearchLinks(conn, fresh, current)
+			if httpapi.DatabaseError(c, err) {
+				return
+			}
+			if !slices.Equal(links, latest) {
+				httpapi.Fail(c, 409, "STALE", "关系已更新，请重新检索")
+				return
+			}
+		}
 		items := []gin.H{}
 		seen := map[string]bool{}
 		for _, hit := range hits {
@@ -129,12 +148,18 @@ func registerSearch(api *gin.RouterGroup, db *gorm.DB) {
 				httpapi.Fail(c, 503, "SEARCH_FAILED", "检索结果无效")
 				return
 			}
-			if hit.Via != "" && (current[hit.Via] == 0 || hit.Via == hit.Code || (!strings.Contains(sources[hit.Code], "["+hit.Via+"]") && !strings.Contains(sources[hit.Via], "["+hit.Code+"]"))) {
-				httpapi.Fail(c, 503, "SEARCH_FAILED", "引用路径无效")
-				return
+			item := gin.H{"code": hit.Code, "version": card.Version, "title": card.Title, "quote": card.Description, "score": hit.Score, "via": hit.Via}
+			if hit.Via != "" {
+				link := knowledge.Path(links, hit.Via, hit.Code)
+				if link == nil {
+					httpapi.Fail(c, 503, "SEARCH_FAILED", "引用路径无效")
+					return
+				}
+				item["relation"] = link
+				item["viaVersion"] = current[hit.Via]
 			}
 			seen[hit.Code] = true
-			items = append(items, gin.H{"code": hit.Code, "version": card.Version, "title": card.Title, "quote": card.Description, "score": hit.Score, "via": hit.Via})
+			items = append(items, item)
 		}
 		c.JSON(200, items)
 	})

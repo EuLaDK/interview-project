@@ -71,6 +71,35 @@ func TestLocalWorkflow(t *testing.T) {
 		t.Fatal("草稿版本不正确")
 	}
 	var queued struct{ AnalysisID string }
+	// 仅搜索被引用需求的标题。未写编号的邮件模板必须通过有效关系才能被找到。
+	checkPath := func(kind string, version int) {
+		rows := decodeResult[[]struct {
+			Code, Via  string
+			ViaVersion int
+			Relation   struct{ Source, Target, Kind string }
+		}](t, call("POST", "/search", `{"q":"邀请链接有效期"}`, 200))
+		for _, hit := range rows {
+			if hit.Code == "REQ-012" && hit.Via == "REQ-008" && hit.ViaVersion == version && hit.Relation.Kind == kind && hit.Relation.Source == hit.Code && hit.Relation.Target == hit.Via {
+				return
+			}
+		}
+		t.Fatalf("缺少有效关系路径 %s v%d %+v", kind, version, rows)
+	}
+	checkPath("DEPENDS", 3)
+	if err := tx.SavePoint("pending_edge").Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Exec("UPDATE app.relations SET confirmed=false WHERE project_id=? AND source='REQ-012'", project.ID).Error; err != nil {
+		t.Fatal(err)
+	}
+	for _, hit := range decodeResult[[]struct{ Code, Via string }](t, call("POST", "/search", `{"q":"邀请链接有效期"}`, 200)) {
+		if hit.Code == "REQ-012" && hit.Via == "REQ-008" {
+			t.Fatal("未确认关系参与检索")
+		}
+	}
+	if err := tx.RollbackTo("pending_edge").Error; err != nil {
+		t.Fatal(err)
+	}
 	if err := json.Unmarshal(call("POST", "/requirements/REQ-008/analyses", `{"expectedVersion":3,"proposedDescription":"新发邀请链接有效期为 24 小时。"}`, 202), &queued); err != nil {
 		t.Fatal(err)
 	}
@@ -147,6 +176,7 @@ func TestLocalWorkflow(t *testing.T) {
 	if countEvents() != initialEvents+4 {
 		t.Fatal("重复审批产生了额外事件")
 	}
+	checkPath("SOURCE", 4)
 	// 将测试事件排到最前，只在回滚事务内模拟一次断线和恢复，不向真实索引写入测试数据。
 	if err := tx.Exec("UPDATE app.outbox SET next_attempt='-infinity' WHERE project_id=? AND code='REQ-008' AND version=4", project.ID).Error; err != nil {
 		t.Fatal(err)

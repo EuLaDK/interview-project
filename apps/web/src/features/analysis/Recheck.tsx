@@ -3,6 +3,7 @@ import { useRouter } from "next/navigation";
 import { useProject } from "@/components/layout/ProjectLayout";
 import { request } from "@/lib/api/client";
 import type { Report } from "@/types/api";
+import RevisionHistory from "./RevisionHistory";
 
 export default function Recheck({ report }: { report: Report }) {
   const { base, project, busy, run } = useProject();
@@ -64,6 +65,9 @@ export default function Recheck({ report }: { report: Report }) {
             </>
           )}
         </article>
+      )}
+      {report.status === "STALE" && (
+        <RevisionHistory key={report.id} report={report} />
       )}
       {next ? (
         <Link href={`${base}/analyses/${next.id}`}>

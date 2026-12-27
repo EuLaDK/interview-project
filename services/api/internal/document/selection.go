@@ -2,6 +2,7 @@ package document
 
 import (
 	"github.com/gin-gonic/gin"
+	"gorm.io/gorm"
 	"net/http"
 	"traceplan/api/internal/platform/aiclient"
 	"traceplan/api/internal/platform/httpapi"
@@ -18,8 +19,8 @@ type suggestion struct {
 	Criteria    []string `json:"acceptanceCriteria"`
 }
 
-// 选区可以来自未保存的新文档。这里不查库、不保存，也不允许 Python 直接发起审批。
-func previewSelection(ctx *gin.Context) {
+// 选区可以来自未保存的新文档。只统计调用，不保存原文，也不允许 Python 直接发起审批。
+func previewSelection(ctx *gin.Context, db *gorm.DB) {
 	input, ok := httpapi.Bind[selection](ctx)
 	if !ok {
 		return
@@ -29,7 +30,7 @@ func previewSelection(ctx *gin.Context) {
 		return
 	}
 	var result suggestion
-	err := aiclient.Post(ctx.Request.Context(), "selection", input, &result)
+	err := aiclient.Post(db, "selection", input, &result)
 	if err != nil || !httpapi.Valid(result.Description, 12000) || (input.Action == "extract" && !httpapi.Valid(result.Title, 160)) || result.Criteria == nil {
 		httpapi.Fail(ctx, http.StatusBadGateway, "SUGGESTION_UNAVAILABLE", "无法生成建议，请检查本机 AI 服务后重试")
 		return

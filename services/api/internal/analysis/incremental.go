@@ -63,10 +63,10 @@ func splitInputs(sources map[string]string, cards map[string]project.Card, old r
 	return delta, retained
 }
 
-func ordinaryFindings(report *project.Report, cards map[string]project.Card, sources map[string]string, inputs *ruleInputs) ([]project.Finding, error) {
+func ordinaryFindings(db *gorm.DB, report *project.Report, cards map[string]project.Card, sources map[string]string, inputs *ruleInputs) ([]project.Finding, error) {
 	delta, retained := splitInputs(sources, cards, *inputs)
 	if len(delta) > 0 {
-		updates, err := aiclient.Analyze(report.Proposal, delta, report.Requirement, false)
+		updates, err := aiclient.Analyze(db, report.Proposal, delta, report.Requirement, false)
 		if err != nil {
 			return nil, err
 		}

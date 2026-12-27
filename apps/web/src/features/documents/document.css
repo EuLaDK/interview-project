@@ -1,3 +1,16 @@
+.document-comments {
+  margin-top: 16px;
+  overflow-wrap: anywhere;
+}
+.document-comments blockquote,
+.document-comments article p {
+  white-space: pre-wrap;
+}
+.document-comments blockquote {
+  border-left: 3px solid var(--green);
+  margin: 8px 0;
+  padding: 6px 12px;
+}
 .revision-change {
   max-height: 320px;
   overflow: auto;

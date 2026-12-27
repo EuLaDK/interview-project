@@ -46,6 +46,8 @@ func routes(db *gorm.DB) *gin.Engine {
 	directory := router.Group("/api/v1/projects", middleware.Session(db))
 	project.Register(directory, db)
 	api := directory.Group("/:project")
+	api.GET("/model-usage", workspace.ModelUsage(db))
+	api.PUT("/model-usage/budget", workspace.SaveBudget(db))
 	permission.Register(api, db)
 	requirement.Register(api, db)
 	analysis.Register(api, db)

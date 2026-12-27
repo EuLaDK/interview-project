@@ -14,15 +14,18 @@ import (
 )
 
 type interview struct {
-	Version int    `json:"version"`
-	Goal    string `json:"goal"`
-	Rule    string `json:"rule"`
-	Test    string `json:"test"`
-	Notes   string `json:"notes"`
+	Preview *interviewPreview `json:"preview,omitempty"`
+	Version int               `json:"version"`
+	Goal    string            `json:"goal"`
+	Rule    string            `json:"rule"`
+	Test    string            `json:"test"`
+	Notes   string            `json:"notes"`
 }
 
 func registerInterview(api *gin.RouterGroup, db *gorm.DB) {
 	group := api.Group("/interview")
+	group.POST("/guide", func(ctx *gin.Context) { guideInterview(ctx, db.WithContext(ctx.Request.Context())) })
+	registerDiscussions(group, db)
 	group.GET("", func(c *gin.Context) {
 		conn := db.WithContext(c.Request.Context())
 		var row struct {
@@ -45,7 +48,7 @@ func registerInterview(api *gin.RouterGroup, db *gorm.DB) {
 		if !ok {
 			return
 		}
-		if data.Version < 0 || utf8.RuneCountInString(data.Goal) > 160 || utf8.RuneCountInString(data.Rule) > 12000 || utf8.RuneCountInString(data.Test) > 12000 || utf8.RuneCountInString(data.Notes) > 12000 {
+		if data.Version < 0 || !validAnswers(data.Goal, data.Rule, data.Test) || utf8.RuneCountInString(data.Notes) > 12000 || (data.Preview != nil && !data.Preview.validLength()) {
 			httpapi.Fail(c, 400, "INVALID", "请检查访谈内容长度")
 			return
 		}

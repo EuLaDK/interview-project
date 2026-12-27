@@ -8,6 +8,7 @@ import (
 
 	"gorm.io/gorm"
 	"traceplan/api/internal/platform/aiclient"
+	"traceplan/api/internal/project"
 )
 
 type IndexEvent struct {
@@ -18,9 +19,9 @@ type IndexEvent struct {
 	Attempts  int    `json:"-"`
 }
 
-func deliver(ctx context.Context, event IndexEvent) error {
+func deliver(db *gorm.DB, event IndexEvent) error {
 	var receipt IndexEvent
-	if err := aiclient.Post(ctx, "index", event, &receipt); err != nil {
+	if err := aiclient.Post(db, "index", event, &receipt); err != nil {
 		return err
 	}
 	if receipt.ID != event.ID || receipt.ProjectID != event.ProjectID || receipt.Code != event.Code || receipt.Version != event.Version {
@@ -65,7 +66,10 @@ func IndexWorker(ctx context.Context, db *gorm.DB) {
 			return
 		case <-ticker.C:
 			for range 10 {
-				ok, err := DispatchIndex(db.WithContext(ctx), deliver)
+				ok, err := DispatchIndex(db.WithContext(ctx), func(parent context.Context, event IndexEvent) error {
+					// 后台任务没有登录请求，按已领取的数据库事件确定计量归属。
+					return deliver(db.WithContext(project.WithID(parent, event.ProjectID)), event)
+				})
 				if err != nil {
 					log.Printf("索引投递失败，将自动重试: %v", err)
 					break

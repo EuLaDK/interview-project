@@ -2,10 +2,15 @@ import { Sparkles, X } from "lucide-react";
 import Link from "next/link";
 import { useRef, useState } from "react";
 import { useProject } from "@/components/layout/ProjectLayout";
-import { type Hit, sourceLink } from "@/features/requirements/KnowledgeSearch";
+import {
+  type Hit,
+  SearchPath,
+  sourceLink,
+} from "@/features/requirements/KnowledgeSearch";
 import { request } from "@/lib/api/client";
 import type { Project } from "@/types/api";
 import ConversationHistory, { SaveConversation } from "./ConversationHistory";
+import InvitationAnswer from "./InvitationAnswer";
 
 const examples = [
   "为什么不能重发原链接？",
@@ -14,15 +19,7 @@ const examples = [
 ];
 
 function answer(question: string, project: Project, base: string) {
-  const { requirements, tasks, reports } = project;
-  const current = requirements["REQ-008"];
-  const invitation = reports.filter((item) => item.requirementId === "REQ-008");
-  const pending = invitation.findLast((item) =>
-    ["WAITING", "READY"].includes(item.status),
-  );
-  const approved = invitation.findLast((item) => item.status === "APPLIED");
-  const report = pending || approved;
-  const incomplete = tasks.filter(
+  const incomplete = project.tasks.filter(
     (task) =>
       task.status !== "已完成" &&
       (!question.includes("我的") || task.assignee === project.email),
@@ -39,40 +36,12 @@ function answer(question: string, project: Project, base: string) {
         <Link href={base + "/tasks"}>查看任务看板 →</Link>
       </>
     );
-  if (!base.endsWith("/P-1") || !/邀请|重发|过期|有效|链接|提醒/.test(question))
+  if (
+    !base.endsWith("/P-1") ||
+    !/邀请|重发原链接|重发邀请|邀请提醒/.test(question)
+  )
     return null;
-  const resend = report?.findings.find((item) => item.sourceId === "REQ-015");
-  return (
-    <>
-      <p>当前规则为「{current?.description}」</p>
-      {pending && (
-        <p>待审批或核实的提案为「{pending.proposedDescription}」，尚未生效。</p>
-      )}
-      {/重发|提醒|冲突/.test(question) && (
-        <p>{resend?.reason || requirements["REQ-015"]?.description}</p>
-      )}
-      <Link href={`${base}/requirements/REQ-008?version=${current?.version}`}>
-        REQ-008 · v{current?.version} 当前规则
-      </Link>
-      {resend && (
-        <Link
-          href={`${base}/requirements/REQ-015?version=${resend.sourceVersion}`}
-        >
-          REQ-015 · v{resend.sourceVersion} 重发依据
-        </Link>
-      )}
-      {report && (
-        <Link href={base + "/analyses/" + report.id}>
-          分析报告 · {report.id}
-        </Link>
-      )}
-      {approved && (
-        <Link href={base + "/decisions#" + approved.id}>
-          审批记录 · R-{approved.id}
-        </Link>
-      )}
-    </>
-  );
+  return <InvitationAnswer question={question} project={project} base={base} />;
 }
 
 export default function AssistantPanel() {
@@ -125,6 +94,7 @@ export default function AssistantPanel() {
                   {hit.code} · v{hit.version} · {hit.title}
                 </Link>
                 <p>{hit.quote}</p>
+                <SearchPath hit={hit} />
               </div>
             ))}
             <SaveConversation

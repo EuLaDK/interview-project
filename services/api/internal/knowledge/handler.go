@@ -12,6 +12,7 @@ import (
 )
 
 func Register(api *gin.RouterGroup, db *gorm.DB) {
+	registerReview(api, db)
 	api.GET("/relations/:code", func(ctx *gin.Context) {
 		code := ctx.Param("code")
 		version, err := strconv.Atoi(ctx.Query("version"))
@@ -33,9 +34,12 @@ func Register(api *gin.RouterGroup, db *gorm.DB) {
 				return result.Error
 			}
 			current := currentVersion == version
-			if err := tx.Raw(`SELECT source,source_version,target,target_version,kind,evidence,origin,confirmed,valid_until IS NOT NULL AS historical
+			if err := tx.Raw(`SELECT id,source,source_version,target,target_version,kind,evidence,origin,confirmed,valid_until IS NOT NULL AS historical,
+              (SELECT email FROM app.users WHERE id=proposed_by) AS proposer,
+              (SELECT email FROM app.users WHERE id=confirmed_by) AS reviewer,
+              (SELECT email FROM app.users WHERE id=closed_by) AS closed_by,close_reason
               FROM app.relations WHERE project_id=? AND ((source=? AND source_version=?) OR (target=? AND target_version=?))
-              AND (NOT ? OR valid_until IS NULL) ORDER BY source,target,source_version DESC,target_version DESC,kind`,
+              AND (NOT ? OR valid_until IS NULL OR origin='MANUAL') ORDER BY source,target,source_version DESC,target_version DESC,kind,id DESC`,
 				pid, code, version, code, version, current).Scan(&relations).Error; err != nil {
 				return err
 			}

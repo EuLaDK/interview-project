@@ -39,3 +39,12 @@
 .graph-evidence select {
   max-width: 100%;
 }
+.relation-manager article {
+  border-top: 1px solid var(--line);
+  padding: 16px 0;
+  overflow-wrap: anywhere;
+}
+.relation-manager label {
+  min-width: 0;
+  max-width: 100%;
+}

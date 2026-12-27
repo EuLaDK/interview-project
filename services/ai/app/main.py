@@ -2,13 +2,19 @@ from fastapi import FastAPI, HTTPException
 import psycopg
 from app.index import Event, cached, configured_dsn, connect, consume
 
+from app.api.routes.acceptance import router as acceptance_router
 from app.api.routes.analyses import router
 from app.api.routes.documents import router as document_router
+from app.api.routes.interviews import router as interview_router
+from app.api.routes.planning import router as planning_router
 from app.retrieval import Search, rank
 
 app = FastAPI(title="循迹 · 本地规则模拟")
 app.include_router(router)
+app.include_router(acceptance_router)
 app.include_router(document_router)
+app.include_router(interview_router)
+app.include_router(planning_router)
 
 
 @app.post("/search")

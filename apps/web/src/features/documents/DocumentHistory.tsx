@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { request } from "@/lib/api/client";
+import DocumentComments from "./DocumentComments";
 import DocumentEditor from "./DocumentEditor";
 import RevisionDiff, { type Revision } from "./RevisionDiff";
 
@@ -92,6 +93,15 @@ function RevisionPicker({
             source={item}
             snapshot={item.referenceVersions || {}}
           />
+          {item.version !== version && (
+            <DocumentComments
+              key={`comments-${item.version}`}
+              id={id}
+              version={item.version}
+              body={item.body}
+              historical
+            />
+          )}
         </article>
       ) : (
         <p role="alert">该快照不可见或不存在。</p>

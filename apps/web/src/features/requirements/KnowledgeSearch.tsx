@@ -11,7 +11,28 @@ export type Hit = {
   quote: string;
   score: number;
   via: string;
+  viaVersion?: number;
+  relation?: { source: string; target: string; kind: string };
 };
+
+export function SearchPath({ hit }: { hit: Hit }) {
+  const { base, project } = useProject();
+  const { relation, via, viaVersion } = hit;
+  if (!relation || !viaVersion) return null;
+  const origin = via.startsWith("DOC-")
+    ? project.documents.find((item) => item.id === Number(via.slice(4)))
+    : project.requirements[via];
+  if (origin?.version !== viaVersion)
+    return <p>关联资料已变化，请重新检索。</p>;
+  const code = relation.target;
+  const version = code === via ? viaVersion : hit.version;
+  return (
+    <Link href={`${base}/graph?code=${code}&version=${version}`}>
+      {relation.kind === "DOCUMENT" ? "文档引用" : "关联路径"} ·{" "}
+      {relation.source} → {relation.target} · 查看图谱
+    </Link>
+  );
+}
 
 export function sourceLink(base: string, hit: Pick<Hit, "code" | "version">) {
   return hit.code.startsWith("DOC-")
@@ -90,10 +111,8 @@ export default function KnowledgeSearch() {
               {hit.code} · v{hit.version} · {hit.title}
             </Link>
             <p>{hit.quote}</p>
-            <small>
-              相关度 {hit.score.toFixed(3)}{" "}
-              {hit.via && " · 经 " + hit.via + " 的引用关系找到"}
-            </small>
+            <small>相关度 {hit.score.toFixed(3)}</small>
+            <SearchPath hit={hit} />
           </article>
         );
       })}

@@ -7,6 +7,7 @@ import { useProject } from "@/components/layout/ProjectLayout";
 import { request } from "@/lib/api/client";
 import { type AcceptanceEvent, result } from "./acceptance";
 import CriterionReview from "./CriterionReview";
+import EvidenceSummary from "./EvidenceSummary";
 
 export default function AcceptanceBoard() {
   const { base, project } = useProject();
@@ -40,6 +41,10 @@ export default function AcceptanceBoard() {
       </section>
     );
   const historical = project.requirements[card.id]?.version !== card.version;
+  const lastId =
+    events?.find(
+      (event) => event.code === card.id && event.version === card.version,
+    )?.id ?? 0;
   const tasks = project.tasks.filter(
     (task) => task.code === card.id && task.sourceVersion === card.version,
   );
@@ -95,6 +100,14 @@ export default function AcceptanceBoard() {
               ` · ${rows.filter((items) => result(items) === "验收通过").length}/${rows.length} 项通过`}
           </h2>
           <p>代码、测试和 CI 记录由成员手动填写。项目负责人核对后给出结论。</p>
+          {!historical && events && rows.length > 0 && (
+            <EvidenceSummary
+              key={`${card.id}/${card.version}/${lastId}`}
+              card={card}
+              lastId={lastId}
+              reload={load}
+            />
+          )}
           {!rows.length && <p>该版本未定义验收标准。</p>}
           {error && <p role="alert">{error}</p>}
           {events &&

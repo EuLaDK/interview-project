@@ -1,34 +1,30 @@
 import Link from "next/link";
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { useProject } from "@/components/layout/ProjectLayout";
 import type { ProjectDocument } from "@/types/api";
+import { textChanges } from "./textChanges";
 
 export type Revision = Pick<
   ProjectDocument,
   "version" | "title" | "body" | "content"
 > & { referenceVersions: Record<string, number> };
 
-// 保留相同的段首和段尾，仅突出两版之间发生变化的部分。按 Unicode 码点切分，避免拆开表情字符。
 function ChangedText({ before, after }: { before: string; after: string }) {
-  const previous = Array.from(before);
-  const next = Array.from(after);
-  let start = 0;
-  let end = 0;
-  while (start < previous.length && previous[start] === next[start]) start++;
-  while (
-    end < Math.min(previous.length, next.length) - start &&
-    previous.at(-end - 1) === next.at(-end - 1)
-  )
-    end++;
-  const removed = previous.slice(start, previous.length - end).join("");
-  const added = next.slice(start, next.length - end).join("");
+  const { spans, simplified } = useMemo(
+    () => textChanges(before, after),
+    [before, after],
+  );
   return (
-    <p className="revision-change">
-      {previous.slice(0, start).join("")}
-      {removed && <del>{removed}</del>}
-      {added && <ins>{added}</ins>}
-      {previous.slice(previous.length - end).join("")}
-    </p>
+    <>
+      {simplified && <small>改动较多，已合并显示变化区域。</small>}
+      <p className="revision-change">
+        {spans.map((part) => {
+          if (part.removed) return <del key={part.start}>{part.value}</del>;
+          if (part.added) return <ins key={part.start}>{part.value}</ins>;
+          return part.value;
+        })}
+      </p>
+    </>
   );
 }
 

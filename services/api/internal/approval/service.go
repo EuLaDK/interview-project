@@ -124,10 +124,5 @@ func archive(tx *gorm.DB, report *project.Report, key, userID, status string, ve
 	if status == "REJECTED" {
 		return receipt, nil
 	}
-	if err := tx.Exec("UPDATE app.projects SET knowledge_revision=knowledge_revision+1 WHERE id=?", project.Current(tx)).Error; err != nil {
-		return nil, err
-	}
-	err = tx.Exec(`UPDATE app.analyses SET report=jsonb_set(jsonb_set(report,'{status}','"STALE"'),'{groups,0,status}','"STALE"')
-        WHERE project_id=? AND report->>'status' IN ('WAITING','READY')`, project.Current(tx)).Error
-	return receipt, err
+	return receipt, knowledge.AdvanceRevision(tx, "PUBLISH", report.ID, 0)
 }

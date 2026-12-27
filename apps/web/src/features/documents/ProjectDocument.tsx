@@ -6,6 +6,7 @@ import { useProject } from "@/components/layout/ProjectLayout";
 import { request } from "@/lib/api/client";
 import type { ProjectDocument as DocumentData } from "@/types/api";
 import { documentContent } from "./content";
+import DocumentComments from "./DocumentComments";
 import DocumentEditor from "./DocumentEditor";
 import DocumentHistory from "./DocumentHistory";
 
@@ -276,6 +277,12 @@ function DocumentPage({
             <DocumentEditor
               key={`reader-${current.id}-${current.version}`}
               source={current}
+            />
+            <DocumentComments
+              key={`comments-${current.id}-${current.version}-${project.role}`}
+              id={current.id}
+              version={current.version}
+              body={current.body}
             />
           </section>
         )}

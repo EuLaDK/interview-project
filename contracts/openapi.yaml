@@ -41,6 +41,43 @@ paths:
                     detail: { type: string }
                     source: { type: string }
                     criterion: { type: integer }
+  /projects/{projectId}/analyses/{report}/revisions:
+    parameters:
+      - $ref: '#/components/parameters/ProjectId'
+      - { in: path, name: report, required: true, schema: { type: string } }
+    get:
+      operationId: listAnalysisRevisions
+      summary: 查看报告读取的知识版本之后的最近 50 次项目修订
+      responses:
+        '200':
+          description: 按修订号倒序，日志未覆盖整个区间时 incomplete 为真
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [from, to, incomplete, items]
+                properties:
+                  from: { type: integer }
+                  to: { type: integer }
+                  incomplete: { type: boolean }
+                  items:
+                    type: array
+                    maxItems: 50
+                    items:
+                      type: object
+                      required: [revision, action, createdAt]
+                      properties:
+                        revision: { type: integer }
+                        action: { enum: [PUBLISH, CONFIRM, RETIRE] }
+                        createdAt: { type: string, format: date-time }
+                        report: { type: string }
+                        versions: { type: object, additionalProperties: { type: integer } }
+                        kind: { type: string }
+                        source: { type: string }
+                        sourceVersion: { type: integer }
+                        target: { type: string }
+                        targetVersion: { type: integer }
+        '404': { description: 报告不存在或无权读取 }
   /projects/{projectId}/analyses/{report}/recheck:
     parameters:
       - $ref: '#/components/parameters/ProjectId'
@@ -96,6 +133,75 @@ paths:
       responses:
         '201': { description: 已保存问题和来源修订编号 }
         '409': { description: 来源版本变化或超出受众权限 }
+  /projects/{projectId}/model-usage:
+    parameters:
+      - $ref: '#/components/parameters/ProjectId'
+    get:
+      operationId: modelUsage
+      summary: 项目负责人按 UTC 自然月查看本项目的模拟调用汇总
+      parameters:
+        - { in: query, name: month, schema: { type: string, pattern: '^[0-9]{4}-(0[1-9]|1[0-2])$' }, description: 默认当前月 }
+      responses:
+        '200':
+          description: 按任务、模型、费用承担方和请求结果分组，费用单位为百万分之一元
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [month, items, budget]
+                properties:
+                  month: { type: string }
+                  budget:
+                    type: object
+                    required: [version, limitCents, warnPercent, remainingMicros, state]
+                    properties:
+                      version: { type: integer }
+                      limitCents: { type: integer }
+                      warnPercent: { type: integer }
+                      remainingMicros: { type: integer, format: int64 }
+                      state: { enum: [UNSET, NORMAL, WARNING, EXHAUSTED] }
+                  items:
+                    type: array
+                    items:
+                      type: object
+                      required: [task, model, payer, calls, durationMs, costMicros, outcome]
+                      properties:
+                        task: { type: string }
+                        model: { type: string }
+                        payer: { type: string }
+                        calls: { type: integer }
+                        durationMs: { type: integer, description: 本组总耗时 }
+                        costMicros: { type: integer }
+                        outcome: { enum: [OK, TIMEOUT, CANCELLED, UNAVAILABLE, REJECTED, INVALID_RESPONSE] }
+        '400': { description: 月份无效 }
+        '403': { description: 需要项目负责人权限 }
+  /projects/{projectId}/model-usage/budget:
+    parameters:
+      - $ref: '#/components/parameters/ProjectId'
+    put:
+      operationId: updateMonthlyBudget
+      summary: 项目负责人设置所选月份的预算和预警比例，保存不会开通付费服务
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [month, limitCents, warnPercent, expectedVersion]
+              properties:
+                month: { type: string, pattern: '^[0-9]{4}-(0[1-9]|1[0-2])$' }
+                limitCents: { type: integer, minimum: 0, maximum: 2147483647 }
+                warnPercent: { type: integer, minimum: 1, maximum: 100 }
+                expectedVersion: { type: integer, minimum: 0, description: 初次创建使用 0 }
+      responses:
+        '200':
+          description: 已保存并返回新版本
+          content:
+            application/json:
+              schema: { type: object, required: [version], properties: { version: { type: integer } } }
+        '400': { description: 预算参数无效 }
+        '403': { description: 需要项目负责人权限 }
+        '409': { description: 数据版本或权限已变化 }
   /projects/{projectId}/acceptance:
     parameters:
       - $ref: '#/components/parameters/ProjectId'
@@ -103,6 +209,36 @@ paths:
       operationId: listAcceptance
       responses:
         '200': { description: 按事件编号倒序，包含可选的 pullUrl 和 outcome }
+  /projects/{projectId}/requirements/{id}/acceptance/summary:
+    parameters:
+      - $ref: '#/components/parameters/ProjectId'
+      - { in: path, name: id, required: true, schema: { type: string } }
+    get:
+      operationId: summarizeAcceptance
+      summary: 按标准和 PR 汇总当前正式版本最近一次退回后的证据，仅作提示
+      parameters:
+        - { in: query, name: version, required: true, schema: { type: integer, minimum: 1 } }
+      responses:
+        '200':
+          description: lastId 为该需求版本最新记录编号，尚无记录时为 0
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [lastId, items]
+                properties:
+                  lastId: { type: integer, format: int64 }
+                  items:
+                    type: array
+                    items:
+                      type: object
+                      required: [index, signal]
+                      properties:
+                        index: { type: integer, minimum: 0 }
+                        signal: { enum: [EMPTY, FAILED_CHECK, CI_ONLY, UNCERTAIN, MANUAL_REVIEW, TESTED, PARTIAL, CODE_ONLY] }
+        '400': { description: 版本号无效 }
+        '409': { description: 权限、版本或记录变化 }
+        '502': { description: 汇总服务不可用，可继续手动验收 }
   /projects/{projectId}/requirements/{id}/acceptance:
     parameters:
       - $ref: '#/components/parameters/ProjectId'
@@ -129,6 +265,57 @@ paths:
         '201': { description: 已追加证据或结论 }
         '403': { description: 仅 Owner 可通过或退回 }
         '409': { description: 版本过期或证据不足 }
+  /projects/{projectId}/relations:
+    parameters:
+      - $ref: '#/components/parameters/ProjectId'
+    post:
+      operationId: proposeRelation
+      summary: 项目成员为两条当前正式需求提议有向关系
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [source, sourceVersion, target, targetVersion, kind, evidence]
+              properties:
+                source: { type: string }
+                sourceVersion: { type: integer, minimum: 1 }
+                target: { type: string }
+                targetVersion: { type: integer, minimum: 1 }
+                kind: { enum: [CONTAINS, DEPENDS, IMPLEMENTS, SOURCE, CONFLICT, REPLACES] }
+                evidence: { type: string, minLength: 1, maxLength: 2000 }
+      responses:
+        '201':
+          description: 生成待复核记录，确认前不用于检索或影响分析
+          content:
+            application/json:
+              schema: { type: object, required: [id], properties: { id: { type: integer, format: int64 } } }
+        '400': { description: 自引用、类别或依据无效 }
+        '403': { description: 仅允许项目成员、管理员和负责人提议 }
+        '409': { description: 版本不可用或存在同方向同类型的未关闭关系 }
+  /projects/{projectId}/relations/{id}/review:
+    parameters:
+      - $ref: '#/components/parameters/ProjectId'
+      - { in: path, name: id, required: true, schema: { type: integer, format: int64 } }
+    post:
+      operationId: reviewRelation
+      summary: 项目负责人或管理员确认、驳回提议或停用已确认的人工关系
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [action]
+              properties:
+                action: { enum: [CONFIRM, REJECT, RETIRE] }
+                reason: { type: string, maxLength: 1000, description: 驳回或停用时必填 }
+      responses:
+        '200': { description: 操作成功，确认和停用同时推进知识修订号 }
+        '400': { description: 操作无效或缺少理由 }
+        '403': { description: 无审批权限 }
+        '409': { description: 记录、状态或版本不匹配 }
   /projects/{projectId}/relations/{code}:
     parameters:
       - $ref: '#/components/parameters/ProjectId'
@@ -140,7 +327,7 @@ paths:
         - { in: query, name: version, required: true, schema: { type: integer, minimum: 1 } }
       responses:
         '200':
-          description: 当前版本只返回生效关系，历史版本按两端实际修订取证
+          description: 当前版返回有效自动关系及该版全部人工记录，历史版按两端实际修订取证。仅 confirmed 为真且 historical 为假的关系生效
           content:
             application/json:
               schema:
@@ -167,12 +354,64 @@ paths:
                         target: { type: string }
                         targetVersion: { type: integer }
                         kind: { enum: [CONTAINS, DEPENDS, IMPLEMENTS, SOURCE, CONFLICT, REPLACES] }
-                        origin: { enum: [REFERENCE, EXAMPLE, REVIEW] }
+                        id: { type: integer, format: int64 }
+                        origin: { enum: [REFERENCE, EXAMPLE, REVIEW, MANUAL] }
+                        proposer: { type: string }
+                        reviewer: { type: string }
+                        closedBy: { type: string }
+                        closeReason: { type: string }
                         evidence: { type: string }
                         confirmed: { type: boolean }
                         historical: { type: boolean }
         '400': { description: 缺少有效版本号 }
         '404': { description: 不可见或该版本不存在 }
+  /projects/{projectId}/documents/{id}/comments:
+    parameters:
+      - $ref: '#/components/parameters/ProjectId'
+      - { in: path, name: id, required: true, schema: { type: integer } }
+    get:
+      operationId: listDocumentComments
+      summary: 查看指定快照的批注，同时核对当前文档和历史受众
+      parameters:
+        - { in: query, name: version, required: true, schema: { type: integer, minimum: 1 } }
+      responses:
+        '200':
+          description: 按编号排序，版本不可见时返回空列表
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: object
+                  required: [id, author, start, quote, message, createdAt]
+                  properties:
+                    id: { type: integer, format: int64 }
+                    author: { type: string }
+                    start: { type: integer, minimum: 0 }
+                    quote: { type: string }
+                    message: { type: string }
+                    createdAt: { type: string, format: date-time }
+        '400': { description: 编号或版本无效 }
+    post:
+      operationId: createDocumentComment
+      summary: 为当前已保存正文中的一段原文添加批注
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [version, start, quote, message]
+              properties:
+                version: { type: integer, minimum: 1 }
+                start: { type: integer, minimum: 0, description: 从零开始的 Unicode 码点位置 }
+                quote: { type: string, minLength: 1, maxLength: 1000 }
+                message: { type: string, minLength: 1, maxLength: 2000 }
+      responses:
+        '201': { description: 返回新批注编号 }
+        '400': { description: 批注或选区无效 }
+        '403': { description: 只读成员不能发表批注 }
+        '409': { description: 原文、版本或可见性发生变化 }
   /projects/{projectId}/documents/{id}/versions:
     parameters:
       - $ref: '#/components/parameters/ProjectId'
@@ -329,9 +568,54 @@ paths:
                     version: { type: integer }
                     quote: { type: string }
                     via: { type: string }
+                    viaVersion: { type: integer, minimum: 1 }
+                    relation:
+                      type: object
+                      description: 仅关系扩展命中时返回，保留原始方向
+                      properties:
+                        source: { type: string }
+                        target: { type: string }
+                        kind: { enum: [DOCUMENT, CONTAINS, DEPENDS, IMPLEMENTS, SOURCE, CONFLICT, REPLACES] }
                     score: { type: number }
         '409': { description: 检索期间资料变化，请重试 }
         '503': { description: 检索服务暂不可用 }
+  /projects/{projectId}/task-plans/preview:
+    parameters:
+      - $ref: '#/components/parameters/ProjectId'
+    post:
+      operationId: previewTaskPlan
+      summary: 按已确认版本生成实施和验证建议，按本项目待办量建议分工，不创建任务
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [code, sourceVersion]
+              properties:
+                code: { type: string }
+                sourceVersion: { type: integer, minimum: 1 }
+                rootId: { type: integer, minimum: 0 }
+                rootVersion: { type: integer, minimum: 1 }
+      responses:
+        '200':
+          description: 复用实施任务时 implementation 为空，验证任务按验收标准顺序返回
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [implementation, checks]
+                properties:
+                  implementation:
+                    oneOf:
+                      - $ref: '#/components/schemas/SuggestedTask'
+                      - type: 'null'
+                  checks:
+                    type: array
+                    items: { $ref: '#/components/schemas/SuggestedTask' }
+        '403': { description: 仅项目负责人和管理员可预览 }
+        '409': { description: 已规划、版本变化或来源无效 }
+        '502': { description: 模拟服务不可用，可继续手动规划 }
   /projects/{projectId}/task-plans:
     parameters:
       - $ref: '#/components/parameters/ProjectId'
@@ -416,6 +700,76 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/Interview' }
         '409': { description: 版本过期 }
+  /projects/{projectId}/interview/guide:
+    parameters:
+      - $ref: '#/components/parameters/ProjectId'
+    post:
+      operationId: guideInterview
+      summary: 生成一个追问或待核对预览，拒绝接收私人备注
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                goal: { type: string, maxLength: 160 }
+                rule: { type: string, maxLength: 12000 }
+                test: { type: string, maxLength: 12000 }
+      responses:
+        '200':
+          description: 下一项缺失条件或四项待确认内容
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [field]
+                properties:
+                  field: { enum: [goal, rule, test, preview] }
+                  question: { type: string }
+                  hint: { type: string }
+                  preview: { $ref: '#/components/schemas/InterviewPreview' }
+        '400': { description: 输入超限或包含多余字段 }
+        '502': { description: 建议暂不可用，可继续手动填写 }
+  /projects/{projectId}/interview/discussions:
+    parameters:
+      - $ref: '#/components/parameters/ProjectId'
+    get:
+      operationId: listPrivateDiscussions
+      summary: 仅本人可见的已保留讨论
+      responses:
+        '200':
+          description: 最近保留的讨论排在前面
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: object
+                  properties:
+                    id: { type: integer }
+                    goal: { type: string }
+                    savedAt: { type: string, format: date-time }
+    post:
+      operationId: archiveInterview
+      summary: 将已保存的访谈保留为私人讨论并清空当前访谈
+      requestBody: { $ref: '#/components/requestBodies/InterviewVersion' }
+      responses:
+        '200': { $ref: '#/components/responses/CurrentInterview' }
+        '409': { description: 版本变化或内容为空 }
+  /projects/{projectId}/interview/discussions/{id}/resume:
+    parameters:
+      - $ref: '#/components/parameters/ProjectId'
+      - { in: path, name: id, required: true, schema: { type: integer, minimum: 1 } }
+    post:
+      operationId: resumeInterview
+      summary: 原子切换本人的讨论，将当前已保存的访谈移至私人讨论
+      requestBody: { $ref: '#/components/requestBodies/InterviewVersion' }
+      responses:
+        '200': { $ref: '#/components/responses/CurrentInterview' }
+        '404': { description: 讨论不存在或不可见 }
+        '409': { description: 当前访谈已变化 }
   /projects/{projectId}/interview/publish:
     parameters:
       - $ref: '#/components/parameters/ProjectId'
@@ -722,6 +1076,16 @@ paths:
         '409': { $ref: '#/components/responses/Conflict' }
 
 components:
+  requestBodies:
+    InterviewVersion:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [version]
+            properties:
+              version: { type: integer, minimum: 1 }
   securitySchemes:
     userToken:
       type: http
@@ -747,6 +1111,11 @@ components:
       schema: { type: string, minLength: 1 }
       example: A-008
   responses:
+    CurrentInterview:
+      description: 切换后当前访谈和新的并发版本号
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Interview' }
     Requirement:
       description: 当前需求，保存成功后用返回的 version 作为下次提交依据。
       content:
@@ -842,6 +1211,12 @@ components:
         expectedVersion: { type: integer, description: 编辑时必填 }
         visibility: { enum: [PROJECT, MANAGERS, SELECTED, PRIVATE], description: 新建默认全项目，编辑省略则沿用原范围 }
         readers: { type: array, items: { type: string, format: email }, uniqueItems: true }
+    SuggestedTask:
+      allOf:
+        - $ref: '#/components/schemas/PlannedTask'
+        - type: object
+          properties:
+            open: { type: integer, minimum: 0, description: 分配前的未完成任务数，含本轮之前的建议 }
     PlannedTask:
       type: object
       required: [title]
@@ -866,6 +1241,13 @@ components:
               description: 当前项目内的前置任务编号，省略保留原依赖，空数组清除
               uniqueItems: true
               items: { type: integer, minimum: 1 }
+    InterviewPreview:
+      type: object
+      properties:
+        title: { type: string, maxLength: 160 }
+        description: { type: string, maxLength: 12000 }
+        criterion: { type: string, maxLength: 12000 }
+        decision: { type: string, maxLength: 12000 }
     Interview:
       type: object
       required: [version, goal, rule, test, notes]
@@ -875,6 +1257,7 @@ components:
         rule: { type: string, maxLength: 12000 }
         test: { type: string, maxLength: 12000 }
         notes: { type: string, maxLength: 12000 }
+        preview: { $ref: '#/components/schemas/InterviewPreview' }
     Version: {type: integer, minimum: 1}
     Title: {type: string, minLength: 1, maxLength: 160}
     Text: {type: string, minLength: 1, maxLength: 12000}

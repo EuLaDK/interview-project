@@ -1,93 +1,91 @@
 import { useRef, useState } from "react";
 import { useProject } from "@/components/layout/ProjectLayout";
 import { request } from "@/lib/api/client";
-
-const questions = [
-  [
-    "goal",
-    "谁想完成什么事？",
-    "用一句话概括，例如「项目管理员批量邀请成员」。",
-  ],
-  [
-    "rule",
-    "需要遵守什么规则？",
-    "写清适用条件和例外，例如每次最多邀请 20 人。",
-  ],
-  [
-    "test",
-    "怎样证明功能符合预期？",
-    "给出一个可以复现的操作和结果，例如提交 21 人时提示超限。",
-  ],
-] as const;
-type Answers = {
-  version: number;
-  goal: string;
-  rule: string;
-  test: string;
-  notes: string;
-};
-const fields = [
-  ["title", "需求标题"],
-  ["description", "需求描述"],
-  ["criterion", "验收标准"],
-  ["decision", "决策摘要与理由"],
-] as const;
+import {
+  type Answers,
+  type Discussion,
+  type Field,
+  guideInterview,
+  listDiscussions,
+  loadInterview,
+  saveInterview,
+  steps,
+  switchDiscussion,
+} from "./interview/api";
+import Discussions from "./interview/Discussions";
+import PublishPreview from "./interview/PublishPreview";
 
 export default function Interview() {
   const { base } = useProject();
   const dialog = useRef<HTMLDialogElement>(null);
   const [data, setData] = useState<Answers>();
-  const [step, setStep] = useState(0);
-  const [preview, setPreview] = useState({
-    title: "",
-    description: "",
-    criterion: "",
-    decision: "",
-  });
-  const [confirmed, setConfirmed] = useState(false);
+  const [guidance, setGuidance] =
+    useState<Awaited<ReturnType<typeof guideInterview>>>();
+  const [discussions, setDiscussions] = useState<Discussion[]>([]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  const question = questions[step];
+  const guide = guidance?.guide;
+  const field = guide?.field;
+  const previous =
+    field && field !== "preview" ? steps[steps.indexOf(field) - 1] : undefined;
+  const hasContent =
+    data &&
+    (data.preview ||
+      data.notes.trim() ||
+      steps.some((key) => data[key].trim()));
+
   async function perform(action: () => Promise<void>) {
     setBusy(true);
     setError("");
     try {
       await action();
-    } catch (e) {
-      setError((e as Error).message);
+    } catch (error) {
+      setError((error as Error).message);
     } finally {
       setBusy(false);
     }
   }
+  async function show(answers: Answers, step?: Field) {
+    const result = await guideInterview(answers, step);
+    setData(
+      result.guide.field === "preview"
+        ? { ...answers, preview: result.guide.preview }
+        : answers,
+    );
+    setGuidance(result);
+  }
   function open() {
     dialog.current?.showModal();
-    setData(undefined);
-    setConfirmed(false);
     perform(async () => {
-      const saved = await request<Answers>("/interview");
-      setData(saved);
-      const next = questions.findIndex(([key]) => !saved[key].trim());
-      setStep(next < 0 ? 2 : next);
+      const [answers, items] = await Promise.all([
+        loadInterview(),
+        listDiscussions(),
+      ]);
+      setDiscussions(items);
+      await show(answers);
     });
   }
   function save(answers: Answers, pause: boolean) {
     perform(async () => {
-      const saved = await request<Answers>("/interview", answers, "PUT");
-      setData(saved);
+      const saved = await saveInterview(answers);
       if (pause) {
         dialog.current?.close();
         return;
       }
-      if (step === 2) {
-        setPreview({
-          title: saved.goal,
-          description: saved.rule,
-          criterion: saved.test,
-          decision: "",
-        });
-        setConfirmed(false);
-      }
-      setStep(step + 1);
+      await show(saved);
+    });
+  }
+  function move(id?: number) {
+    if (!data) return;
+    perform(async () => {
+      const saved = hasContent ? await saveInterview(data) : data;
+      // 保留第一次保存后得到的版本号，切换失败时仍可继续修改刚保存的内容。
+      setData(saved);
+      const next = await switchDiscussion(saved.version, id);
+      setGuidance(undefined);
+      setDiscussions([]);
+      await show(next);
+      setDiscussions(await listDiscussions());
     });
   }
   return (
@@ -98,10 +96,14 @@ export default function Interview() {
       <dialog
         ref={dialog}
         aria-label="需求访谈"
-        onCancel={(e) => {
-          if (busy) e.preventDefault();
+        onCancel={(event) => {
+          if (busy) event.preventDefault();
         }}
-        onClose={() => setData(undefined)}
+        onClose={() => {
+          setData(undefined);
+          setGuidance(undefined);
+          setDiscussions([]);
+        }}
       >
         <div className="row">
           <h2>需求访谈</h2>
@@ -116,108 +118,104 @@ export default function Interview() {
         </div>
         {error && <p role="alert">{error}</p>}
         {busy && <p role="status">处理中…</p>}
-        {data && (
+        {data && guide && (
           <fieldset
             disabled={busy}
             style={{ border: 0, padding: 0, minWidth: 0 }}
           >
-            {question ? (
+            <small>
+              仅自己可见 ·{" "}
+              {guidance.offline
+                ? "暂时无法生成建议，已切换为手动填写"
+                : "本机模拟"}
+            </small>
+            <Discussions items={discussions} resume={move} />
+            {guide.field !== "preview" ? (
               <>
-                <small>仅自己可见 · 本地引导 {step + 1} / 3</small>
-                <h3>{question[1]}</h3>
-                <p>{question[2]}</p>
+                <h3>{guide.question}</h3>
+                <p>{guide.hint}</p>
                 <textarea
-                  aria-label={question[1]}
-                  maxLength={step === 0 ? 160 : 12000}
-                  value={data[question[0]]}
-                  onChange={(e) =>
-                    setData({ ...data, [question[0]]: e.target.value })
-                  }
+                  aria-label={guide.question}
+                  maxLength={guide.field === "goal" ? 160 : 12000}
+                  value={data[guide.field]}
+                  onChange={(event) => {
+                    // 回答变化后使旧建议失效，防止把上一版答案发布到项目。
+                    const updated = {
+                      ...data,
+                      [guide.field]: event.target.value,
+                    };
+                    delete updated.preview;
+                    setData(updated);
+                  }}
                 />
                 <label>
-                  私人备注（不会带入发布预览）
+                  私人备注（不会发给 AI 或带入发布预览）
                   <textarea
                     maxLength={12000}
                     value={data.notes}
-                    onChange={(e) =>
-                      setData({ ...data, notes: e.target.value })
+                    onChange={(event) =>
+                      setData({ ...data, notes: event.target.value })
                     }
                   />
                 </label>
-                <div className="row">
-                  {step > 0 && (
-                    <button type="button" onClick={() => setStep(step - 1)}>
+                <div className="filters">
+                  {previous && (
+                    <button
+                      type="button"
+                      onClick={() => perform(() => show(data, previous))}
+                    >
                       上一步
                     </button>
                   )}
-                  <button type="button" onClick={() => save(data, true)}>
-                    保存并暂停
-                  </button>
                   <button
                     type="button"
                     className="primary"
-                    disabled={!data[question[0]].trim()}
+                    disabled={!data[guide.field].trim()}
                     onClick={() => save(data, false)}
                   >
-                    {step === 2 ? "核对公开内容" : "下一步"}
+                    {guide.field === "test" ? "核对公开内容" : "下一步"}
                   </button>
                 </div>
               </>
             ) : (
-              <>
-                <h3>核对公开内容</h3>
-                <p>
-                  以下四项将对项目成员可见。请删去敏感信息。发布后清空本次私人访谈，需求仍需送审。
-                </p>
-                {fields.map(([key, label]) => (
-                  <label key={key}>
-                    {label}
-                    <textarea
-                      maxLength={key === "title" ? 160 : 12000}
-                      value={preview[key]}
-                      onChange={(e) => {
-                        setConfirmed(false);
-                        setPreview({ ...preview, [key]: e.target.value });
-                      }}
-                    />
-                  </label>
-                ))}
-                <label>
-                  <input
-                    type="checkbox"
-                    checked={confirmed}
-                    onChange={(e) => setConfirmed(e.target.checked)}
-                  />{" "}
-                  同意向项目成员公开以上内容
-                </label>
-                <div className="row">
-                  <button type="button" onClick={() => setStep(2)}>
-                    返回访谈
-                  </button>
-                  <button
-                    type="button"
-                    className="primary"
-                    disabled={
-                      !confirmed ||
-                      Object.values(preview).some((v) => !v.trim())
-                    }
-                    onClick={() =>
-                      perform(async () => {
-                        const card = await request<{ id: string }>(
-                          "/interview/publish",
-                          { ...preview, version: data.version, confirmed },
-                        );
-                        window.location.assign(
-                          base + "/requirements/" + card.id,
-                        );
-                      })
-                    }
-                  >
-                    发布决策并创建草稿
-                  </button>
-                </div>
-              </>
+              data.preview && (
+                <PublishPreview
+                  key={data.version}
+                  preview={data.preview}
+                  change={(preview) => setData({ ...data, preview })}
+                  back={() => perform(() => show(data, "test"))}
+                  publish={() =>
+                    perform(async () => {
+                      const card = await request<{ id: string }>(
+                        "/interview/publish",
+                        {
+                          ...data.preview,
+                          version: data.version,
+                          confirmed: true,
+                        },
+                      );
+                      window.location.assign(`${base}/requirements/${card.id}`);
+                    })
+                  }
+                />
+              )
             )}
+            <div className="filters">
+              <button
+                type="button"
+                disabled={!hasContent}
+                onClick={() => save(data, true)}
+              >
+                保存并暂停
+              </button>
+              <button
+                type="button"
+                disabled={!hasContent}
+                onClick={() => move()}
+              >
+                保留为讨论并新建
+              </button>
+            </div>
           </fieldset>
         )}
       </dialog>

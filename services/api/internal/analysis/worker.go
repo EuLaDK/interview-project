@@ -7,13 +7,14 @@ import (
 	"log"
 	"strings"
 	"time"
+	"traceplan/api/internal/knowledge"
 	"traceplan/api/internal/platform/aiclient"
 	"traceplan/api/internal/platform/httpapi"
 	"traceplan/api/internal/project"
 	"traceplan/api/internal/requirement"
 )
 
-func analyze(report *project.Report, cards map[string]project.Card, demo bool, inputs *ruleInputs) error {
+func analyze(db *gorm.DB, report *project.Report, cards map[string]project.Card, demo bool, inputs *ruleInputs) error {
 	card := cards[report.Requirement]
 	sources := map[string]string{}
 	for id, item := range cards {
@@ -26,10 +27,10 @@ func analyze(report *project.Report, cards map[string]project.Card, demo bool, i
 	var err error
 	if invitation {
 		// 邀请模板会联合修改多个来源，不能使用逐来源缓存。
-		findings, err = aiclient.Analyze(report.Proposal, sources, card.ID, true)
+		findings, err = aiclient.Analyze(db, report.Proposal, sources, card.ID, true)
 		report.CheckedSources = len(sources)
 	} else {
-		findings, err = ordinaryFindings(report, cards, sources, inputs)
+		findings, err = ordinaryFindings(db, report, cards, sources, inputs)
 	}
 	if err != nil {
 		return err
@@ -138,9 +139,23 @@ func ProcessNext(db *gorm.DB) (bool, error) {
 	}
 	if cards[report.Requirement].Version != report.Base {
 		report.Status = "STALE"
-	} else if err := analyze(report, cards, job.Project == project.ID, &inputs); err != nil {
+	} else if err := analyze(db, report, cards, job.Project == project.ID, &inputs); err != nil {
 		report.Status = "FAILED"
 		report.Error = err.Error()
+	} else {
+		// 人工关系只补充核对依据。它不能替代原有风险判断，也不能增加可执行的修改。
+		links, err := knowledge.ReviewReasons(db, cards[report.Requirement], cards)
+		if err != nil {
+			return true, err
+		}
+		for index := range report.Findings {
+			item := &report.Findings[index]
+			if reason, ok := links[item.Source]; ok {
+				item.Reason += " " + reason
+				delete(links, item.Source)
+			}
+		}
+		report.Findings = mergeReferences(report.Findings, links, cards)
 	}
 	return true, db.Transaction(func(tx *gorm.DB) error {
 		// 与草稿保存、审批共用同一个项目锁，防止刚核对完版本，写回前又被别人更新。
