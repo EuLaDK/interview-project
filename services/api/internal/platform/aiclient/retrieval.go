@@ -39,11 +39,22 @@ func Post[Result any](db *gorm.DB, path string, input any, output *Result) error
 	// 取消请求也要计数。给统计写入单独的短超时，模拟服务无计费，日志故障不阻塞业务重试。
 	writeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
 	defer cancel()
-	if writeErr := db.WithContext(writeCtx).Exec(`INSERT INTO app.model_usage(project_id,task,model,payer,cost_micros,duration_ms,outcome)
-        VALUES (?,?,'local-rules','FREE',0,?,?)`, project.Current(db), path, duration, outcome).Error; writeErr != nil {
+	trace, _ := ctx.Value(traceKey{}).(reportTrace)
+	if writeErr := db.WithContext(writeCtx).Exec(`INSERT INTO app.model_usage(project_id,task,model,payer,cost_micros,duration_ms,outcome,analysis_id,attempt)
+        VALUES (?,?,'local-rules','FREE',0,?,?,nullif(substr(?::text,3),'')::bigint,nullif(?,0))`, project.Current(db), path, duration, outcome, trace.ID, trace.Attempt).Error; writeErr != nil {
 		log.Print("本机调用统计未能写入")
 	}
 	return err
+}
+
+type traceKey struct{}
+type reportTrace struct {
+	ID      string
+	Attempt int
+}
+
+func WithReport(db *gorm.DB, id string, attempt int) *gorm.DB {
+	return db.WithContext(context.WithValue(db.Statement.Context, traceKey{}, reportTrace{id, attempt}))
 }
 
 // 调用内部服务时传递取消信号并限制响应体，调用方负责复核返回的业务编号。

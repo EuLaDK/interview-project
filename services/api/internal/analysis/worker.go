@@ -12,9 +12,14 @@ import (
 	"traceplan/api/internal/platform/httpapi"
 	"traceplan/api/internal/project"
 	"traceplan/api/internal/requirement"
+	"traceplan/api/internal/workspace"
 )
 
 func analyze(db *gorm.DB, report *project.Report, cards map[string]project.Card, demo bool, inputs *ruleInputs) error {
+	return analyzeUsing(db, report, cards, demo, inputs, nil)
+}
+
+func analyzeUsing(db *gorm.DB, report *project.Report, cards map[string]project.Card, demo bool, inputs *ruleInputs, model *ProjectModel) error {
 	card := cards[report.Requirement]
 	sources := map[string]string{}
 	for id, item := range cards {
@@ -23,9 +28,24 @@ func analyze(db *gorm.DB, report *project.Report, cards map[string]project.Card,
 		}
 	}
 	invitation := demo && card.ID == "REQ-008"
+	if report.RetireReason != "" {
+		if card.Status != "CONFIRMED" || card.Description != report.Proposal {
+			return errors.New("废弃目标已变化")
+		}
+		links := referenceReasons(card, "", sources)
+		group := project.Group{ID: "G-1", Version: 1, Status: "READY", Blocked: []string{}, Changes: []project.Change{{ID: card.ID, Base: card.Version, Before: card.Description, After: card.Description}}}
+		report.CheckedSources = len(sources)
+		prepare(report, group, mergeReferences([]project.Finding{}, links, cards))
+		return nil
+	}
 	var findings []project.Finding
 	var err error
-	if invitation {
+	if model != nil {
+		// 付费模型使用完整上下文，不能沿用或生成本地逐来源缓存。
+		*inputs = ruleInputs{}
+		findings, err = model.run(db, report, sources, invitation)
+		report.CheckedSources = len(sources)
+	} else if invitation {
 		// 邀请模板会联合修改多个来源，不能使用逐来源缓存。
 		findings, err = aiclient.Analyze(db, report.Proposal, sources, card.ID, true)
 		report.CheckedSources = len(sources)
@@ -95,6 +115,9 @@ func analyze(db *gorm.DB, report *project.Report, cards map[string]project.Card,
 }
 
 func prepare(report *project.Report, group project.Group, findings []project.Finding) {
+	if report.GroupID != "" {
+		group.ID = report.GroupID
+	}
 	report.Findings = findings
 	report.Status = "READY"
 	if len(group.Blocked) > 0 {
@@ -104,18 +127,61 @@ func prepare(report *project.Report, group project.Group, findings []project.Fin
 	report.Groups = []project.Group{group}
 }
 
+func retryFailure(report *project.Report, err error, now time.Time) {
+	report.Error = err.Error()
+	report.RetryAt = nil
+	report.Status = "FAILED"
+	report.PauseReason = ""
+	switch {
+	case errors.Is(err, workspace.ErrBudget):
+		report.Status, report.PauseReason, report.Error = "PAUSED", "BUDGET", workspace.ErrBudget.Error()
+		return
+	case errors.Is(err, workspace.ErrPolicy):
+		report.Status, report.PauseReason, report.Error = "PAUSED", "POLICY", workspace.ErrPolicy.Error()
+		return
+	case errors.Is(err, workspace.ErrReservation):
+		report.Status, report.PauseReason, report.Error = "PAUSED", "BILLING", "调用结算状态待核对"
+		return
+	}
+	if !errors.Is(err, aiclient.ErrUnavailable) {
+		return
+	}
+	if report.Attempts >= 3 {
+		report.PauseReason = "RETRY_LIMIT"
+		report.Status = "PAUSED"
+		return
+	}
+	delay := 5 * time.Second
+	if report.Attempts == 2 {
+		delay = 20 * time.Second
+	}
+	next := now.Add(delay)
+	report.RetryAt = &next
+	report.Status = "QUEUED"
+}
+
 // 领取和写回各使用一次短事务。调用 Python 期间不持有数据库锁。
 func ProcessNext(db *gorm.DB) (bool, error) {
+	return ProcessNextWithModel(db, nil)
+}
+
+func ProcessNextWithModel(db *gorm.DB, model *ProjectModel) (bool, error) {
 	var job struct {
 		ID, Project string
 		ClaimedAt   time.Time
 	}
+	var scope *string
+	if model != nil {
+		scope = &model.ProjectID
+	}
 	result := db.Raw(`WITH next AS (
-   SELECT id,project_id FROM app.analyses WHERE (report->>'status'='QUEUED' OR
+   SELECT id,project_id FROM app.analyses WHERE (?::uuid IS NULL OR project_id=?::uuid) AND ((report->>'status'='QUEUED' AND
+     coalesce((report->>'retryAt')::timestamptz,'-infinity')<=clock_timestamp()) OR
      (report->>'status'='RUNNING' AND claimed_at < now()-interval '30 seconds'))
    ORDER BY id LIMIT 1 FOR UPDATE SKIP LOCKED
- ) UPDATE app.analyses AS job SET claimed_at=now(),report=jsonb_set(report,'{status}','"RUNNING"')
- FROM next WHERE job.id=next.id AND job.project_id=next.project_id RETURNING 'A-'||job.id::text AS id,job.project_id AS project,job.claimed_at`).Scan(&job)
+ ) UPDATE app.analyses AS job SET claimed_at=clock_timestamp(),
+ report=(report-'retryAt'-'error')||jsonb_build_object('status','RUNNING','attempts',coalesce((report->>'attempts')::int,0)+1)
+ FROM next WHERE job.id=next.id AND job.project_id=next.project_id RETURNING 'A-'||job.id::text AS id,job.project_id AS project,job.claimed_at`, scope, scope).Scan(&job)
 	if result.Error != nil || result.RowsAffected == 0 {
 		return false, result.Error
 	}
@@ -137,11 +203,15 @@ func ProcessNext(db *gorm.DB) (bool, error) {
 	if err != nil {
 		return true, err
 	}
-	if cards[report.Requirement].Version != report.Base {
+	if report.Attempts > 3 {
+		report.PauseReason = "RETRY_LIMIT"
+		report.Attempts = 3
+		report.Status = "PAUSED"
+		report.Error = "分析多次中断，请检查服务后恢复"
+	} else if cards[report.Requirement].Version != report.Base {
 		report.Status = "STALE"
-	} else if err := analyze(db, report, cards, job.Project == project.ID, &inputs); err != nil {
-		report.Status = "FAILED"
-		report.Error = err.Error()
+	} else if err := analyzeUsing(aiclient.WithReport(db, report.ID, report.Attempts), report, cards, job.Project == project.ID, &inputs, model); err != nil {
+		retryFailure(report, err, time.Now().UTC())
 	} else {
 		if err := addReviewReasons(db, report, cards); err != nil {
 			return true, err
@@ -173,6 +243,11 @@ func ProcessNext(db *gorm.DB) (bool, error) {
 				}
 			}
 			if revision != report.KnowledgeRevision {
+				if report.BatchID != "" {
+					// 运行时有新知识发布，放弃这次结果，重新领取同一任务。
+					current.Status = "QUEUED"
+					return Save(tx, current)
+				}
 				report.Status, report.Groups[0].Status = "STALE", "STALE"
 				return Save(tx, report)
 			}

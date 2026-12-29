@@ -149,10 +149,11 @@ func registerConversations(api *gin.RouterGroup, db *gorm.DB) {
 		// 受众与作者过滤必须在 LIMIT 之前完成，私人记录不应影响他人的结果条数。
 		err := conn.Raw(`SELECT h.id,h.question,h.sources,h.created_at,u.email AS author
  FROM app.conversations h JOIN app.users u ON u.id=h.author_id
- WHERE h.project_id=? AND h.audience=? AND (h.audience='project' OR h.author_id=? OR
+ JOIN app.project_access m ON m.project_id=h.project_id AND m.user_id=?
+ WHERE h.project_id=? AND h.audience=? AND (h.audience='project' OR NOT m.inherited) AND (h.audience='project' OR h.author_id=? OR
  (h.audience='selected' AND EXISTS(SELECT 1 FROM app.conversation_recipients r
  WHERE r.project_id=h.project_id AND r.conversation_id=h.id AND r.user_id=?)))
- ORDER BY h.id DESC LIMIT 30`, project.Current(conn), audience, uid, uid).Scan(&rows).Error
+ ORDER BY h.id DESC LIMIT 30`, uid, project.Current(conn), audience, uid, uid).Scan(&rows).Error
 		if httpapi.DatabaseError(c, err) {
 			return
 		}

@@ -15,7 +15,7 @@ export default function ReturnProposal({ report }: { report: Report }) {
           const reason = String(
             new FormData(event.currentTarget).get("reason"),
           ).trim();
-          run(() => returnGroup(report.id, group.version, reason));
+          run(() => returnGroup(report.id, group.id, group.version, reason));
         }}
       >
         <label>
@@ -28,7 +28,7 @@ export default function ReturnProposal({ report }: { report: Report }) {
           />
         </label>
         <p>退回后保留本次报告，修改后需重新送审。</p>
-        <button className="primary" disabled={busy}>
+        <button type="submit" className="primary" disabled={busy}>
           确认退回
         </button>
       </form>

@@ -4,6 +4,7 @@ import { ChevronRight, Plus, Search } from "lucide-react";
 import Link from "next/link";
 import { useState } from "react";
 import { useProject } from "@/components/layout/ProjectLayout";
+import BatchDrafts from "./BatchDrafts";
 import Interview from "./Interview";
 import KnowledgeSearch from "./KnowledgeSearch";
 import { deliveryLabel } from "./types";
@@ -53,19 +54,26 @@ export default function RequirementList() {
         )}
       </div>
       {searching && <KnowledgeSearch key={base + project.email} />}
+      <BatchDrafts />
       <div className="filters">
-        {["全部需求", "变更中", "草稿", "已确认", "开发中", "已完成"].map(
-          (label) => (
-            <button
-              type="button"
-              key={label}
-              aria-pressed={filter === label}
-              onClick={() => setFilter(label)}
-            >
-              {label}
-            </button>
-          ),
-        )}
+        {[
+          "全部需求",
+          "变更中",
+          "草稿",
+          "已确认",
+          "开发中",
+          "已完成",
+          "已废弃",
+        ].map((label) => (
+          <button
+            type="button"
+            key={label}
+            aria-pressed={filter === label}
+            onClick={() => setFilter(label)}
+          >
+            {label}
+          </button>
+        ))}
       </div>
       <label className="row">
         <Search size={18} />

@@ -85,6 +85,9 @@ func Save(tx *gorm.DB, card project.Card) error {
 
 // 发布和编辑复用快照逻辑。WHERE 检查的是旧状态，SET 写入审批后的正式状态。
 func Publish(tx *gorm.DB, card project.Card) error {
+	if card.Status == "DEPRECATED" {
+		return ErrConflict
+	}
 	previous := card.Status
 	card.Status = "CONFIRMED"
 	if err := saveRevision(tx, card, previous); err != nil {
@@ -92,6 +95,18 @@ func Publish(tx *gorm.DB, card project.Card) error {
 	}
 	// 不在审批事务里等待索引服务。事务回滚时，待发事件也随快照一起撤销。
 	return tx.Exec("INSERT INTO app.outbox(project_id,code,version) VALUES(?,?,?)", project.Current(tx), card.ID, card.Version).Error
+}
+
+func Retire(tx *gorm.DB, card project.Card) error {
+	if card.Status != "CONFIRMED" {
+		return ErrConflict
+	}
+	card.Status = "DEPRECATED"
+	if err := saveRevision(tx, card, "CONFIRMED"); err != nil {
+		return err
+	}
+	// index_input 对废弃版本不投影正文，消费者会清除旧索引并记录最新版本。
+	return tx.Exec("INSERT INTO app.outbox(project_id,code,version,kind) VALUES(?,?,?,'requirement.deprecated')", project.Current(tx), card.ID, card.Version).Error
 }
 
 func saveRevision(tx *gorm.DB, card project.Card, previous string) error {

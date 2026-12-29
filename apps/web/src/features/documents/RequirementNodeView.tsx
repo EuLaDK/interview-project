@@ -43,10 +43,8 @@ export default function RequirementNodeView({
             </b>
             <small className="push">
               v{card.version} ·{" "}
-              {snapshot
-                ? card.status === "DRAFT"
-                  ? "草稿"
-                  : "已确认"
+              {snapshot && card.status === "CONFIRMED"
+                ? "已确认"
                 : deliveryLabel(card)}
             </small>
           </div>

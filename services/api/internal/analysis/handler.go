@@ -23,12 +23,16 @@ func lockMember(tx *gorm.DB, ctx *gin.Context, decision bool) error {
 
 func Register(api *gin.RouterGroup, db *gorm.DB) {
 	registerRecheck(api, db)
+	api.PUT("/analyses/:report/groups/:group/reviewer", assignReviewer(db))
+	api.POST("/analyses/batch", batchDrafts(db))
+	api.POST("/analyses/:report/peers", peerReview(db))
 	api.POST("/analyses/:report/revalidate", revalidate(db))
 	api.GET("/analyses/:report/revisions", revisionHistory(db))
 	api.POST("/requirements/:id/analyses", func(ctx *gin.Context) {
 		input, ok := httpapi.Bind[struct {
 			ExpectedVersion     int
 			ProposedDescription string
+			RetireReason        string
 		}](ctx)
 		if !ok {
 			return
@@ -51,7 +55,18 @@ func Register(api *gin.RouterGroup, db *gorm.DB) {
 				httpapi.Conflict(ctx, int(card.Version))
 				return nil
 			}
-			if !httpapi.Valid(report.Proposal, 12000) || (card.Status == "DRAFT" && report.Proposal != card.Description) || (card.Status == "CONFIRMED" && report.Proposal == card.Description) {
+			if card.Status == "DEPRECATED" {
+				httpapi.Fail(ctx, 409, "DEPRECATED", "需求已废弃，仅可查看历史版本")
+				return nil
+			}
+			if input.RetireReason != "" {
+				if card.Status != "CONFIRMED" || report.Proposal != "" || !httpapi.Valid(input.RetireReason, 500) {
+					httpapi.Fail(ctx, 400, "INVALID", "仅正式需求可提出废弃，请填写 500 字内的理由并保留原文")
+					return nil
+				}
+				report.RetireReason = input.RetireReason
+				report.Proposal = card.Description
+			} else if !httpapi.Valid(report.Proposal, 12000) || (card.Status == "DRAFT" && report.Proposal != card.Description) || (card.Status == "CONFIRMED" && report.Proposal == card.Description) {
 				httpapi.Fail(ctx, 400, "INVALID", "草稿需先保存再提交，正式需求请填写新的描述")
 				return nil
 			}

@@ -18,6 +18,266 @@ tags:
 security:
   - userToken: []
 paths:
+  /auth/github/status:
+    get:
+      security: []
+      operationId: githubLoginStatus
+      responses:
+        '200': {description: enabled 表示已配置登录，binding 表示浏览器有待确认的账号绑定}
+  /auth/github/start:
+    get:
+      security: []
+      operationId: startGitHubLogin
+      responses:
+        '302': {description: 设置短时 HttpOnly Cookie 后跳转到 GitHub，仅申请 user:email}
+        '503': {description: 未配置 GitHub 登录}
+  /auth/github/callback:
+    get:
+      security: []
+      operationId: finishGitHubLogin
+      parameters:
+        - {name: code, in: query, schema: {type: string}}
+        - {name: state, in: query, schema: {type: string}}
+      responses:
+        '303': {description: 跳转到工作台、原账号验证页或登录失败页，授权状态只能使用一次}
+  /auth/github/bind:
+    post:
+      security: []
+      operationId: bindGitHubIdentity
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email, password]
+              properties:
+                email: {type: string, format: email}
+                password: {type: string, writeOnly: true}
+      responses:
+        '200': {description: 核对待绑定身份与原密码后创建会话}
+        '401': {description: 原账号验证失败、授权过期或已有绑定}
+  /model-keys:
+    get:
+      operationId: listPersonalModelKeys
+      responses:
+        '200': {description: enabled 表示是否可保存，items 仅含本人密钥的 provider、mask、version 和 updatedAt}
+    put:
+      operationId: savePersonalModelKey
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [provider, secret, expectedVersion]
+              properties:
+                provider: {type: string, enum: [openai, deepseek, anthropic]}
+                secret: {type: string, writeOnly: true, pattern: '^[!-~]{12,512}$'}
+                expectedVersion: {type: integer, minimum: 0, description: 新增时传 0，替换时传当前版本}
+      responses:
+        '200': {description: 已加密保存，不返回原文}
+        '400': {description: 密钥、供应商或版本无效}
+        '409': {description: 记录已变化}
+        '503': {description: 服务器未配置加密}
+    delete:
+      operationId: removePersonalModelKey
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [provider, expectedVersion]
+              properties:
+                provider: {type: string, enum: [openai, deepseek, anthropic]}
+                expectedVersion: {type: integer, minimum: 1}
+      responses:
+        '200': {description: 已删除本人保存的密钥，供应商侧仍须单独吊销}
+        '400': {description: 参数无效}
+        '409': {description: 记录已变化}
+  /workspaces:
+    get:
+      operationId: listTeams
+      responses:
+        '200': {description: 当前用户加入的团队及空间角色、成员版本}
+    post:
+      operationId: createTeam
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name]
+              properties:
+                name: {type: string, minLength: 1, maxLength: 80}
+      responses:
+        '201': {description: 返回团队编号、名称、成员版本和创建者的 Owner 角色}
+        '400': {description: 团队名无效}
+  /workspaces/{workspace}/members:
+    parameters:
+      - {name: workspace, in: path, required: true, schema: {type: string, pattern: '^W-[0-9]+$'}}
+    get:
+      operationId: listTeamMembers
+      responses:
+        '200': {description: 仅团队 Owner 和 Admin 可读成员邮箱、角色和版本}
+        '404': {description: 空间不可见或无管理权限}
+    post:
+      operationId: changeTeamMember
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email, role, expectedVersion]
+              properties:
+                email: {type: string, format: email}
+                role: {type: string, enum: [Admin, Member, Remove]}
+                expectedVersion: {type: integer, minimum: 1}
+      responses:
+        '200': {description: 已更新空间角色，显式项目授权保持不变}
+        '400': {description: 无效角色}
+        '403': {description: 不可更改负责人，仅负责人可管理管理员}
+        '404': {description: 成员不存在或空间不可管理}
+        '409': {description: 成员版本冲突}
+  /workspaces/{workspace}/key-grants:
+    parameters:
+      - {name: workspace, in: path, required: true, schema: {type: string, pattern: '^W-[0-9]+$'}}
+    get:
+      operationId: listPersonalTeamGrants
+      responses:
+        '200': {description: 仅列出本人符合团队策略的密钥，包含 provider、mask、keyVersion、policyVersion、revision 和 active}
+    put:
+      operationId: changePersonalTeamGrant
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [provider, keyVersion, policyVersion, revision, active]
+              properties:
+                provider: {type: string, enum: [openai, deepseek, anthropic]}
+                keyVersion: {type: integer, minimum: 1}
+                policyVersion: {type: integer, minimum: 1}
+                revision: {type: integer, minimum: 0}
+                active: {type: boolean}
+      responses:
+        '200': {description: 仅更新本人在该团队的使用授权}
+        '400': {description: 参数不完整或无效}
+        '409': {description: 团队成员资格、策略、密钥或授权版本已变化}
+  /workspaces/{workspace}/model-policy/history:
+    parameters:
+      - {name: workspace, in: path, required: true, schema: {type: string, pattern: '^W-[0-9]+$'}}
+    get:
+      operationId: listTeamModelPolicyChanges
+      responses:
+        '200': {description: 负责人和管理员可查看最近 50 次策略版本、供应商、个人密钥许可、操作人和时间，其他用户得到空列表}
+  /workspaces/{workspace}/model-policy:
+    parameters:
+      - {name: workspace, in: path, required: true, schema: {type: string, pattern: '^W-[0-9]+$'}}
+    get:
+      operationId: readTeamModelPolicy
+      responses:
+        '200': {description: 团队成员可查看 providers、personalKeys 和 version}
+        '404': {description: 空间不可见}
+    put:
+      operationId: updateTeamModelPolicy
+      summary: 团队 Owner 和 Admin 可设置供应商范围和个人密钥许可，个人授权需另行取得
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [providers, personalKeys, expectedVersion]
+              properties:
+                providers:
+                  type: array
+                  uniqueItems: true
+                  items: {type: string, enum: [openai, deepseek, anthropic]}
+                personalKeys: {type: boolean}
+                expectedVersion: {type: integer, minimum: 1}
+      responses:
+        '200': {description: 返回更新后的团队策略并记录操作人}
+        '400': {description: 参数缺失、供应商未知或重复}
+        '409': {description: 版本过期或缺少团队管理权限}
+  /workspaces/{workspace}/unmanaged:
+    parameters:
+      - {name: workspace, in: path, required: true, schema: {type: string, pattern: '^W-[0-9]+$'}}
+    get:
+      operationId: listUnmanagedProjects
+      responses:
+        '200': {description: 空间负责人可查没有 Owner 和 Admin 的项目编号和成员版本，其他用户得到空列表}
+    put:
+      operationId: recoverProjectOwner
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [code, email, expectedVersion]
+              properties:
+                code: {type: string, pattern: '^P-[0-9]+$'}
+                email: {type: string, format: email}
+                expectedVersion: {type: integer, minimum: 1}
+      responses:
+        '200': {description: 指定团队成员为项目负责人，返回新版本并写入成员历史}
+        '400': {description: 缺少项目、版本或接收人}
+        '404': {description: 空间不可见或非空间负责人}
+        '409': {description: 项目、管理状态、版本或接收人资格不符}
+  /projects/{projectId}/owner:
+    parameters:
+      - $ref: '#/components/parameters/ProjectId'
+    put:
+      operationId: transferProjectOwner
+      summary: 团队项目负责人将项目转交给已显式加入项目的团队成员，自己转为项目管理员
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email, expectedVersion]
+              properties:
+                email: {type: string, format: email}
+                expectedVersion: {type: integer, minimum: 1}
+      responses:
+        '200': {description: 双方角色变更已记录，返回递增两次后的成员版本}
+        '400': {description: 需要接收人邮箱和成员版本}
+        '403': {description: 只有现任项目负责人可转交}
+        '409': {description: 成员版本或资格变化}
+  /projects/{projectId}/visibility:
+    parameters:
+      - $ref: '#/components/parameters/ProjectId'
+    put:
+      operationId: setProjectVisibility
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [internal, expectedVersion]
+              properties:
+                internal: {type: boolean}
+                expectedVersion: {type: integer, minimum: 1}
+      responses:
+        '200': {description: 已切换并返回新版本号 version}
+        '400': {description: 缺少可见范围或版本}
+        '403': {description: 仅项目负责人可以切换}
+        '409': {description: 版本过期、范围相同或开放时已无团队资格}
+  /projects/{projectId}/visibility/history:
+    parameters:
+      - $ref: '#/components/parameters/ProjectId'
+    get:
+      operationId: listVisibilityChanges
+      responses:
+        '200': {description: items 按版本倒序返回最近 50 次变更，含 version、actor、changedAt 和 internal}
+        '403': {description: 仅项目负责人可读}
   /projects:
     get:
       operationId: listProjects
@@ -25,7 +285,7 @@ paths:
         '200': {description: 仅列出当前成员可见的项目}
     post:
       operationId: createProject
-      summary: 在个人空间创建项目，选填的想法仅写入创建者的私人访谈
+      summary: 默认在个人空间创建，团队 Owner 和 Admin 可指定团队，想法仅写入创建者的私人访谈
       requestBody:
         required: true
         content:
@@ -36,10 +296,39 @@ paths:
               properties:
                 name: {type: string, minLength: 1, maxLength: 80}
                 idea: {type: string, maxLength: 160}
+                workspace: {type: string, pattern: '^W-[0-9]+$'}
+                internal: {type: boolean, default: false, description: 仅团队项目可向空间成员开放只读访问}
       responses:
         '201': {description: 项目编号、名称、空间与角色}
         '400': {description: 项目名或想法无效}
-        '409': {description: 未找到个人空间}
+        '409': {description: 空间不存在或无权创建}
+  /projects/{projectId}/github/pulls/{number}/files:
+    parameters:
+      - $ref: '#/components/parameters/ProjectId'
+      - {name: number, in: path, required: true, schema: {type: integer, minimum: 1}}
+    get:
+      operationId: previewPullFiles
+      summary: 负责人预览绑定仓库中已关联验收记录的 PR 文件差异
+      parameters:
+        - {name: page, in: query, schema: {type: integer, minimum: 1, maximum: 100, default: 1}}
+        - {name: base, in: query, description: 翻页时提交首页返回的基准提交编号, schema: {type: string}}
+        - {name: head, in: query, description: 翻页时提交首页返回的目标提交编号, schema: {type: string}}
+      responses:
+        '200': {description: 返回 base、head、page、total 和 items。每页 30 个文件，最多 3000 个。单文件 patch 最多 8192 字节，截断时标记 truncated}
+        '409': {description: 翻页时提交版本变化，请重新读取首页}
+        '400': {description: 编号格式错误}
+        '403': {description: 缺少项目负责人权限或独立的 PR 读取授权}
+        '404': {description: 找不到已关联的 PR}
+        '502': {description: 仓库标识、提交版本不匹配或暂时不可用}
+  /projects/{projectId}/github/connection:
+    parameters:
+      - $ref: '#/components/parameters/ProjectId'
+    get:
+      operationId: getGitHubConnection
+      summary: 查看当前项目的服务器配置，不发起 GitHub 请求
+      responses:
+        '200': {description: 未配置仅返回 configured=false，已配置返回仓库名、编号及 webhook、issueSync、readCode 配置状态，不返回令牌}
+        '403': {description: 仅项目负责人可查看}
   /github/webhook:
     post:
       operationId: receiveGitHubEvent
@@ -63,6 +352,24 @@ paths:
         '404': { description: 未启用或绑定项目不存在 }
         '413': { description: 载荷超过 25 MiB }
   /inbox:
+    put:
+      operationId: markInboxRead
+      summary: 按所见版本将本人待办标记为已读，不改变业务处理状态
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [project, kind, id, revision]
+              properties:
+                project: {type: string}
+                kind: {type: string}
+                id: {type: string}
+                revision: {type: string}
+      responses:
+        '200': {description: 已读状态已保存}
+        '409': {description: 待办内容或访问权限已变化}
     get:
       operationId: listInbox
       summary: 本人任务、待决策、待审批、CI 失败和负责人合并待验收
@@ -76,7 +383,9 @@ paths:
                 items:
                   type: object
                   properties:
-                    kind: { enum: [TASK, WAITING, READY, CI, MERGE] }
+                    kind: { enum: [TASK, WAITING, READY, DEPENDENCY, PAUSED, BUDGET, CI, MERGE] }
+                    read: {type: boolean}
+                    revision: {type: string}
                     workspace: { type: string }
                     project: { type: string }
                     id: { type: string }
@@ -126,6 +435,55 @@ paths:
                         target: { type: string }
                         targetVersion: { type: integer }
         '404': { description: 报告不存在或无权读取 }
+  /projects/{projectId}/analyses/batch:
+    parameters:
+      - $ref: '#/components/parameters/ProjectId'
+      - { in: header, name: Idempotency-Key, required: true, schema: {type: string, maxLength: 128} }
+    post:
+      operationId: submitDraftGroups
+      summary: 按草稿、正式需求提案和引用关系创建一批独立版本化的执行组
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [items]
+              properties:
+                items:
+                  type: array
+                  minItems: 2
+                  maxItems: 20
+                  items:
+                    type: object
+                    required: [code, expectedVersion]
+                    properties:
+                      code: {type: string}
+                      expectedVersion: {type: integer, minimum: 1}
+                      proposedDescription: {type: string, maxLength: 12000, description: 正式需求必填，草稿必须省略}
+      responses:
+        '202':
+          description: 首份报告编号作为批次号，各组分别排队
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  batchId: {type: string}
+                  reports:
+                    type: array
+                    items: {$ref: '#/components/schemas/Report'}
+        '409': {description: 草稿版本冲突、重复、引用缺失或依赖成环}
+  /projects/{projectId}/analyses/{report}/peers:
+    parameters:
+      - $ref: '#/components/parameters/ProjectId'
+      - { in: path, name: report, required: true, schema: { type: string } }
+    post:
+      operationId: compareBatchProposals
+      summary: 核对当前提案与同批其他待答、待批提案，不改变审批依据
+      responses:
+        '200': {description: 返回比对数量 checked 和组间引用、冲突或疑点 risks}
+        '409': {description: 提案已过期或比对期间内容或权限变化}
   /projects/{projectId}/analyses/{report}/revalidate:
     parameters:
       - $ref: '#/components/parameters/ProjectId'
@@ -163,9 +521,10 @@ paths:
               properties:
                 expectedVersion: { type: integer }
                 expectedBaseVersion: { type: integer, minimum: 1, description: 已核对的目标需求版本，省略时仅允许原版本 }
+                useCurrentDraft: { type: boolean, description: 同批次组重新送审时使用已核对的新版草稿，重算依赖且不复用答复 }
       responses:
         '202': { description: 返回新报告或已存在的复核报告编号 }
-        '409': { description: 目标版本与核对版本不符、已有其他版本的复核报告或原报告不允许复核 }
+        '409': { description: 目标版本不符、已有其他版本的复核、目标已废弃、上次费用尚未结算或原报告不允许复核 }
   /projects/{projectId}/conversations:
     parameters:
       - $ref: '#/components/parameters/ProjectId'
@@ -202,6 +561,48 @@ paths:
       responses:
         '201': { description: 已保存问题和来源修订编号 }
         '409': { description: 来源版本变化或超出受众权限 }
+  /projects/{projectId}/members:
+    parameters:
+      - $ref: '#/components/parameters/ProjectId'
+    get:
+      operationId: listProjectMembers
+      responses:
+        '200': {description: 负责人读取成员邮箱、角色及当前成员列表版本}
+    post:
+      operationId: changeProjectMember
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email, role]
+              properties:
+                email: {type: string, format: email}
+                role: {enum: [Member, Admin, Viewer, Remove]}
+                expectedVersion: {type: integer, minimum: 1, description: 当前页面读取的成员列表版本}
+                successor: {type: string, description: 移除成员时的任务接收人邮箱，留空取消分配}
+                tasks:
+                  type: array
+                  description: 移除成员时按任务编号升序核对未完成任务
+                  items:
+                    type: object
+                    required: [id, version]
+                    properties:
+                      id: {type: integer}
+                      version: {type: integer}
+      responses:
+        '200': {description: 保存成功并返回成员列表版本}
+        '403': {description: 无权管理成员}
+        '409': {description: 成员版本、接收人资格或未完成任务清单已变化}
+  /projects/{projectId}/members/history:
+    parameters:
+      - $ref: '#/components/parameters/ProjectId'
+    get:
+      operationId: projectMemberHistory
+      responses:
+        '200': {description: 最近 50 次实际变更，包含操作人、成员、角色前后值、时间和任务交接信息}
+        '403': {description: 仅项目负责人可查看}
   /projects/{projectId}/model-usage:
     parameters:
       - $ref: '#/components/parameters/ProjectId'
@@ -228,6 +629,22 @@ paths:
                       limitCents: { type: integer }
                       warnPercent: { type: integer }
                       remainingMicros: { type: integer, format: int64 }
+                      reservedMicros: { type: integer, format: int64, description: 尚未结算的预留金额，已从剩余额度扣除 }
+                      holds:
+                        type: array
+                        maxItems: 25
+                        description: 按时间排列的最早未结算记录
+                        items:
+                          type: object
+                          properties:
+                            requestId: {type: string}
+                            provider: {type: string}
+                            policyVersion: {type: integer}
+                            task: {type: string}
+                            model: {type: string}
+                            payer: {type: string}
+                            ceilingMicros: {type: integer, format: int64}
+                            createdAt: {type: string, format: date-time}
                       state: { enum: [UNSET, NORMAL, WARNING, EXHAUSTED] }
                   items:
                     type: array
@@ -244,6 +661,22 @@ paths:
                         outcome: { enum: [OK, TIMEOUT, CANCELLED, UNAVAILABLE, REJECTED, INVALID_RESPONSE] }
         '400': { description: 月份无效 }
         '403': { description: 需要项目负责人权限 }
+  /projects/{projectId}/model-usage/calls:
+    parameters:
+      - $ref: '#/components/parameters/ProjectId'
+    get:
+      operationId: listModelCalls
+      summary: 负责人按 UTC 账期查询实际调用明细，每页最多 25 条
+      parameters:
+        - { name: task, in: query, schema: {type: string, enum: [analyze, search, selection, index, planning, interview/guide, acceptance/summary]} }
+        - { name: outcome, in: query, schema: {type: string, enum: [OK, TIMEOUT, CANCELLED, UNAVAILABLE, REJECTED, INVALID_RESPONSE]} }
+        - { name: month, in: query, required: true, schema: {type: string}, example: '2026-12' }
+        - { name: before, in: query, schema: {type: integer, minimum: 1} }
+        - { name: failed, in: query, schema: {type: boolean} }
+        - { name: report, in: query, schema: {type: string} }
+      responses:
+        '200': {description: items 含调用编号、时间、任务、模型、承担方、结果、耗时、费用以及可选报告和尝试次数。经预留结算的调用附带 provider 和 policyVersion。nextBefore 为零表示末页}
+        '403': {description: 当前成员不是项目负责人}
   /projects/{projectId}/model-usage/budget:
     parameters:
       - $ref: '#/components/parameters/ProjectId'
@@ -434,6 +867,29 @@ paths:
                         historical: { type: boolean }
         '400': { description: 缺少有效版本号 }
         '404': { description: 不可见或该版本不存在 }
+  /projects/{projectId}/documents/{id}/export:
+    parameters:
+      - $ref: '#/components/parameters/ProjectId'
+      - {name: id, in: path, required: true, schema: {type: integer, minimum: 1}}
+    get:
+      operationId: exportDocumentVersion
+      summary: 导出指定版本的标题和纯文本正文，重新检查当前及历史授权
+      parameters:
+        - {name: version, in: query, required: true, schema: {type: integer, minimum: 1}}
+      responses:
+        '200':
+          description: 仅含指定版本正文，不附带批注或读者名单
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [title, body, version]
+                properties:
+                  title: {type: string}
+                  body: {type: string}
+                  version: {type: integer}
+        '400': {description: 编号或版本参数不合法}
+        '404': {description: 文档或历史版本不可见}
   /projects/{projectId}/documents/{id}/comments:
     parameters:
       - $ref: '#/components/parameters/ProjectId'
@@ -1041,10 +1497,14 @@ paths:
             schema:
               type: object
               additionalProperties: false
-              required: [expectedVersion, proposedDescription]
+              required: [expectedVersion]
+              oneOf:
+                - required: [proposedDescription]
+                - required: [retireReason]
               properties:
                 expectedVersion: { $ref: '#/components/schemas/Version' }
                 proposedDescription: { $ref: '#/components/schemas/Text' }
+                retireReason: {type: string, minLength: 1, maxLength: 500, description: 仅当前正式需求可申请废弃，批准后保留原文和历史任务}
             example: {expectedVersion: 3, proposedDescription: 新发邀请链接有效期为 24 小时。}
       responses:
         '202': { $ref: '#/components/responses/Queued' }
@@ -1149,6 +1609,29 @@ paths:
         '404': { $ref: '#/components/responses/Hidden' }
         '409': { $ref: '#/components/responses/Conflict' }
 
+  /projects/{projectId}/analyses/{analysisId}/groups/{groupId}/reviewer:
+    parameters:
+      - $ref: '#/components/parameters/ProjectId'
+      - $ref: '#/components/parameters/AnalysisId'
+      - {name: groupId, in: path, required: true, schema: {type: string}}
+    put:
+      operationId: assignGroupReviewer
+      summary: 负责人和管理员指定待办接收人，不改变审批权限
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email, expectedVersion]
+              properties:
+                email: {type: string, description: 项目负责人或管理员邮箱，空字符串恢复共同处理}
+                expectedVersion: {type: integer, minimum: 1, description: 执行组版本}
+      responses:
+        '200': {description: 返回更新后的报告及流转记录}
+        '403': {description: 无项目管理权限}
+        '404': {description: 目标报告或组不可见}
+        '409': {description: 接收人资格、执行组版本或状态已变化}
   /projects/{projectId}/analyses/{analysisId}/groups/{groupId}/approve:
     parameters:
       - $ref: '#/components/parameters/ProjectId'
@@ -1425,9 +1908,27 @@ components:
       type: object
       required: [id, version, status, requirementId, baseVersion, findings, groups]
       properties:
+        batchId: {type: string}
+        groupId: {type: string}
+        prerequisites: {type: array, items: {type: string}}
+        triggeredBy: {type: string, description: 触发自动复核的已发布报告}
         id: {type: string}
         version: { $ref: '#/components/schemas/Version' }
-        status: {type: string, enum: [QUEUED, RUNNING, WAITING, READY, FAILED, STALE, APPLIED, REJECTED]}
+        status: {type: string, enum: [QUEUED, RUNNING, WAITING, READY, PAUSED, FAILED, STALE, APPLIED, REJECTED]}
+        attempts: {type: integer, minimum: 0}
+        retryAt: {type: string, format: date-time}
+        pauseReason: {enum: [BUDGET, POLICY, BILLING, RETRY_LIMIT]}
+        retireReason: {type: string, maxLength: 500}
+        reviewer: {type: string, description: 当前执行组的待办接收人}
+        assignments:
+          type: array
+          items:
+            type: object
+            required: [by, to, at]
+            properties:
+              by: {type: string}
+              to: {type: string, description: 空串表示恢复共同处理}
+              at: {type: string, format: date-time}
         knowledgeRevision: {type: integer, minimum: 0}
         checkedRevision: {type: integer, minimum: 0, description: 已核对到的项目修订号 }
         revalidations:

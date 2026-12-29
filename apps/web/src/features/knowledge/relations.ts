@@ -92,7 +92,8 @@ export function neighbors(
           ? "待复核"
           : !preview
             ? formal
-            : explicit &&
+            : !preview.retireReason &&
+                explicit &&
                 projected(relation.source)?.includes(`[${relation.target}]`)
               ? "保留"
               : "可能失效",
@@ -105,7 +106,7 @@ export function neighbors(
       focus: `/graph?code=${code}&version=${version}`,
     });
   }
-  if (preview) {
+  if (preview && !preview.retireReason) {
     // 预览只比较明确的编号引用，分析发现的风险不会直接写成有效关系。
     for (const other of Object.values(project.requirements)) {
       if (other.id === card.id || other.status !== "CONFIRMED") continue;
@@ -164,10 +165,12 @@ export function neighbors(
       incoming: true,
       title: `${doc.title} · v${doc.version}`,
       label: "文档引用",
-      status: formal,
-      evidence: history
-        ? `保存此快照时引用了 ${card.id} v${card.version}。`
-        : `文档中的 [${card.id}] 跟随需求最新版本。`,
+      status: preview?.retireReason ? "可能失效" : formal,
+      evidence: preview?.retireReason
+        ? `文档仍引用 [${card.id}]，废弃后请核对原文。`
+        : history
+          ? `保存此快照时引用了 ${card.id} v${card.version}。`
+          : `文档中的 [${card.id}] 跟随需求最新版本。`,
       path: `/documents?id=${doc.id}${history ? `&version=${doc.version}&snapshot=1` : ""}`,
     });
   }
@@ -213,10 +216,12 @@ export function neighbors(
     result.push({
       id: report.id,
       incoming: !published,
-      title: `${report.id} · ${published ? "发布记录" : "分析记录"}`,
+      title: `${report.id} · ${published ? (report.retireReason ? "废弃记录" : "发布记录") : "分析记录"}`,
       label: published ? "来源" : "分析依据",
       status: published ? formal : pending ? "待复核" : "历史",
-      evidence: [report.proposedDescription, ...details].join("\n"),
+      evidence: [report.retireReason, report.proposedDescription, ...details]
+        .filter(Boolean)
+        .join("\n"),
       path: `/analyses/${report.id}`,
     });
   }

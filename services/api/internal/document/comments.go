@@ -35,7 +35,7 @@ func registerComments(api *gin.RouterGroup, db *gorm.DB) {
 		conn := db.WithContext(ctx.Request.Context())
 		items := []comment{}
 		// 可见性与文档历史共用。文档后来公开时，原先私人版本中的讨论仍只对原受众开放。
-		err = conn.Raw(`WITH allowed AS (SELECT d.project_id,d.id,m.user_id,m.role`+visible+` AND d.id=?),
+		err = conn.Raw(`WITH allowed AS (SELECT d.project_id,d.id,m.user_id,m.role,m.inherited`+visible+` AND d.id=?),
           readable AS (SELECT v.project_id,v.document_id,v.version`+visibleVersions+` AND v.version=?)
           SELECT c.id,u.email AS author,c.start_offset AS start,c.quote,c.message,c.created_at,c.revision,c.resolved,
             coalesce((SELECT jsonb_agg(jsonb_build_object('revision',e.revision,'action',e.action,
@@ -66,7 +66,7 @@ func registerComments(api *gin.RouterGroup, db *gorm.DB) {
 		}
 		conn := db.WithContext(ctx.Request.Context())
 		// 一次更新只追加一个事件。文档改版、批注被处理或撤权都不能覆盖别人的决定。
-		result := conn.Exec(`WITH source AS (SELECT d.project_id,d.id,d.version,m.user_id`+visible+`
+		result := conn.Exec(`WITH source AS (SELECT d.project_id,d.id,d.version,m.user_id`+writeVisible+`
               AND m.role<>'Viewer' AND d.id=? AND d.version=? FOR SHARE OF m,d),
           changed AS (
             UPDATE app.document_comments c SET revision=c.revision+1,resolved=?
@@ -104,7 +104,7 @@ func registerComments(api *gin.RouterGroup, db *gorm.DB) {
 		// PostgreSQL 的 substring 按字符且从 1 开始计数，Web 传入的是从 0 开始的 Unicode 码点位置。
 		// 单条语句锁定成员和文档后再写入，避免权限或正文在核对与保存之间变化。
 		var commentID int64
-		result := conn.Raw(`WITH source AS (SELECT d.project_id,d.id,d.version,d.body,m.user_id`+visible+`
+		result := conn.Raw(`WITH source AS (SELECT d.project_id,d.id,d.version,d.body,m.user_id`+writeVisible+`
               AND m.role<>'Viewer' AND d.id=? AND d.version=? FOR SHARE OF m,d)
           INSERT INTO app.document_comments(project_id,document_id,version,author_id,start_offset,quote,message)
           SELECT project_id,id,version,user_id,?,?,? FROM source WHERE substring(body FROM ? FOR length(?::text))=?

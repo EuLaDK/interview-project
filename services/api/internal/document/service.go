@@ -15,9 +15,9 @@ import (
 var reference = regexp.MustCompile(`\[(REQ-[0-9]+)\]`)
 
 // 列表、图谱和编辑入口使用同一条可见性规则。管理员也不能绕过私人范围。
-const fromMembers = ` FROM app.documents d JOIN app.project_members m ON m.project_id=d.project_id
+const fromMembers = ` FROM app.documents d JOIN app.project_access m ON m.project_id=d.project_id
  WHERE d.project_id=? AND `
-const permitted = ` AND (
+const permitted = ` AND (NOT m.inherited OR d.visibility='PROJECT') AND (
  d.visibility='PROJECT' OR (d.visibility='MANAGERS' AND m.role IN ('Owner','Admin'))
  OR (d.visibility IN ('PRIVATE','SELECTED') AND d.author_id=m.user_id)
  OR (d.visibility='SELECTED' AND EXISTS(SELECT 1 FROM app.document_readers r
@@ -25,9 +25,17 @@ const permitted = ` AND (
 
 const visible = fromMembers + "m.user_id=?" + permitted
 
+// 写入必须锁定显式成员行，不能对包含 UNION 的只读视图加锁。
+const writeVisible = ` FROM app.documents d JOIN app.project_members m ON m.project_id=d.project_id
+ WHERE d.project_id=? AND m.user_id=? AND (
+ d.visibility='PROJECT' OR (d.visibility='MANAGERS' AND m.role IN ('Owner','Admin'))
+ OR (d.visibility IN ('PRIVATE','SELECTED') AND d.author_id=m.user_id)
+ OR (d.visibility='SELECTED' AND EXISTS(SELECT 1 FROM app.document_readers r
+ WHERE r.project_id=d.project_id AND r.document_id=d.id AND r.user_id=m.user_id)))`
+
 // 先筛掉现在不可读的文档，再检查快照当时的受众。历史和图谱必须共用这两个条件。
 const visibleVersions = ` FROM app.document_versions v JOIN allowed a ON v.project_id=a.project_id AND v.document_id=a.id
- WHERE (v.visibility='PROJECT' OR (v.visibility='MANAGERS' AND a.role IN ('Owner','Admin'))
+ WHERE (NOT a.inherited OR v.visibility='PROJECT') AND (v.visibility='PROJECT' OR (v.visibility='MANAGERS' AND a.role IN ('Owner','Admin'))
  OR (v.visibility IN ('PRIVATE','SELECTED') AND v.author_id=a.user_id)
  OR (v.visibility='SELECTED' AND a.user_id=ANY(v.readers)))`
 
@@ -44,7 +52,7 @@ func References(db *gorm.DB, uid, code string, version int, current bool) ([]Ref
 		err := db.Raw("SELECT d.id,d.title,d.version"+visible+" AND strpos(d.body,?)>0 ORDER BY d.id", project.Current(db), uid, "["+code+"]").Scan(&items).Error
 		return items, err
 	}
-	err := db.Raw(`WITH allowed AS (SELECT d.project_id,d.id,m.user_id,m.role`+visible+`)
+	err := db.Raw(`WITH allowed AS (SELECT d.project_id,d.id,m.user_id,m.role,m.inherited`+visible+`)
  SELECT v.document_id AS id,v.title,v.version`+visibleVersions+` AND v.reference_versions->>CAST(? AS text)=?
  ORDER BY v.document_id,v.version DESC`, project.Current(db), uid, code, strconv.Itoa(version)).Scan(&items).Error
 	return items, err
@@ -58,7 +66,7 @@ func Common(db *gorm.DB, participants []string) ([]project.Document, error) {
 	return docs, err
 }
 
-const manages = `(d.author_id=m.user_id OR (d.author_id IS NULL AND m.role='Owner'))`
+const manages = `(NOT m.inherited AND (d.author_id=m.user_id OR (d.author_id IS NULL AND m.role='Owner')))`
 
 func List(db *gorm.DB, uid string) ([]project.Document, error) {
 	documents := []project.Document{}
@@ -71,6 +79,30 @@ func List(db *gorm.DB, uid string) ([]project.Document, error) {
 
 func Register(api *gin.RouterGroup, db *gorm.DB) {
 	registerComments(api, db)
+	api.GET("/documents/:id/export", func(c *gin.Context) {
+		id, err := strconv.ParseInt(c.Param("id"), 10, 64)
+		version, verErr := strconv.ParseInt(c.Query("version"), 10, 64)
+		if err != nil || id < 1 || verErr != nil || version < 1 || len(c.QueryArray("version")) != 1 {
+			httpapi.Fail(c, 400, "INVALID", "请选择文档和导出版本")
+			return
+		}
+		conn := db.WithContext(c.Request.Context())
+		var doc struct {
+			Title   string `json:"title"`
+			Body    string `json:"body"`
+			Version int64  `json:"version"`
+		}
+		result := conn.Raw(`WITH allowed AS (SELECT d.project_id,d.id,m.user_id,m.role,m.inherited`+visible+` AND d.id=?)
+			SELECT v.title,v.body,v.version`+visibleVersions+` AND v.version=?`, project.Current(conn), c.GetString("userID"), id, version).Scan(&doc)
+		if httpapi.DatabaseError(c, result.Error) {
+			return
+		}
+		if result.RowsAffected != 1 {
+			httpapi.Fail(c, 404, "NOT_FOUND", "文档版本不可见或不存在")
+			return
+		}
+		c.JSON(200, doc)
+	})
 	api.POST("/documents/selection", func(ctx *gin.Context) { previewSelection(ctx, db.WithContext(ctx.Request.Context())) })
 	api.GET("/documents/:id/versions", func(c *gin.Context) {
 		id, err := strconv.ParseInt(c.Param("id"), 10, 64)
@@ -89,7 +121,7 @@ func Register(api *gin.RouterGroup, db *gorm.DB) {
 		}
 		items := []revision{}
 		// 同时检查当前授权与历史受众。后来公开的文档不能带出原来的私人版本。
-		err = conn.Raw(`WITH allowed AS (SELECT d.project_id,d.id,m.user_id,m.role`+visible+` AND d.id=?)
+		err = conn.Raw(`WITH allowed AS (SELECT d.project_id,d.id,m.user_id,m.role,m.inherited`+visible+` AND d.id=?)
  SELECT v.title,v.body,v.version,v.content,v.format_version,v.reference_versions`+visibleVersions+`
  ORDER BY v.version DESC`, project.Current(conn), c.GetString("userID"), id).Scan(&items).Error
 		if httpapi.DatabaseError(c, err) {

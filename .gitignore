@@ -35,6 +35,8 @@ services/api/bin/
 
 # Local tools and logs
 evals/predictions.local.jsonl
+evals/retrieval.local.json
+evals/impact.local.json
 .idea/
 .vscode/
 .DS_Store

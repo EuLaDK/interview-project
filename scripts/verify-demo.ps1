@@ -23,7 +23,7 @@ try {
     & $python -m unittest discover -s tests
     if ($LASTEXITCODE) { throw 'Python tests failed' }
     Set-Location $root
-    & $python evals/retrieval.py
+    & $python evals/retrieval.py --strict
     if ($LASTEXITCODE) { throw 'Retrieval evaluation failed' }
     & $python evals/run_cases.py
     if ($LASTEXITCODE) { throw 'Impact prediction failed' }

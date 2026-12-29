@@ -10,12 +10,20 @@ import (
 )
 
 var errRecheck = errors.New("目标需求已变化或报告不能复核，请核对当前版本后重新提交")
+var errPendingCharge = errors.New("上次分析仍有未结算的费用，请先核对调用明细")
+
+func successorOf(previous *project.Report, base int) *project.Report {
+	return &project.Report{Requirement: previous.Requirement, Base: base, Version: 1, Proposal: previous.Proposal, PreviousReport: previous.ID,
+		BatchID: previous.BatchID, GroupID: previous.GroupID, Prerequisites: previous.Prerequisites, RetireReason: previous.RetireReason,
+		Status: "QUEUED", Findings: []project.Finding{}, Groups: []project.Group{}}
+}
 
 func registerRecheck(api *gin.RouterGroup, db *gorm.DB) {
 	api.POST("/analyses/:report/recheck", func(c *gin.Context) {
 		input, ok := httpapi.Bind[struct {
 			ExpectedVersion     int
 			ExpectedBaseVersion *int
+			UseCurrentDraft     bool
 		}](c)
 		if !ok {
 			return
@@ -34,7 +42,8 @@ func registerRecheck(api *gin.RouterGroup, db *gorm.DB) {
 			if err != nil {
 				return err
 			}
-			if previous.Version != input.ExpectedVersion || (previous.Status != "STALE" && previous.Status != "FAILED") {
+			resubmit := input.UseCurrentDraft && previous.BatchID != "" && input.ExpectedBaseVersion != nil
+			if previous.Version != input.ExpectedVersion || (previous.Status != "STALE" && previous.Status != "FAILED" && previous.Status != "PAUSED" && !(resubmit && previous.Status == "REJECTED")) {
 				return errRecheck
 			}
 			base := previous.Base
@@ -55,6 +64,13 @@ func registerRecheck(api *gin.RouterGroup, db *gorm.DB) {
 				id = successor.ID
 				return nil
 			}
+			var pending bool
+			if err := tx.Raw(`SELECT EXISTS(SELECT 1 FROM app.model_reservations WHERE project_id=? AND analysis_id=? AND state='HELD')`, pid, previous.ID[2:]).Scan(&pending).Error; err != nil {
+				return err
+			}
+			if pending {
+				return errPendingCharge
+			}
 			var card struct {
 				Version             int
 				Status, Description string
@@ -62,12 +78,20 @@ func registerRecheck(api *gin.RouterGroup, db *gorm.DB) {
 			if err := tx.Raw("SELECT version,status,description FROM app.requirements WHERE project_id=? AND code=? FOR SHARE", pid, previous.Requirement).Scan(&card).Error; err != nil {
 				return err
 			}
-			if base < 1 || card.Version != base || (base != previous.Base && (card.Status != "CONFIRMED" || card.Description == previous.Proposal)) {
+			if card.Status == "DEPRECATED" || (previous.RetireReason != "" && base != previous.Base) || base < 1 || card.Version != base || (base != previous.Base && !resubmit && (previous.BatchID != "" || card.Status != "CONFIRMED" || card.Description == previous.Proposal)) {
 				return errRecheck
 			}
 			// 不复制旧执行组、批准或处理意见。重新分析完成后用户可以对照来源差异。
-			next := &project.Report{Requirement: previous.Requirement, Base: base, Version: 1, Proposal: previous.Proposal, PreviousReport: previous.ID,
-				Status: "QUEUED", Findings: []project.Finding{}, Groups: []project.Group{}}
+			next := successorOf(previous, base)
+			if resubmit {
+				if card.Status != "DRAFT" || base <= previous.Base {
+					return errRecheck
+				}
+				next.Proposal = card.Description
+				if err := refreshDependencies(tx, next); err != nil {
+					return err
+				}
+			}
 			if err := create(tx, next, c.GetString("email")); err != nil {
 				return err
 			}
@@ -82,6 +106,8 @@ func registerRecheck(api *gin.RouterGroup, db *gorm.DB) {
 			httpapi.Fail(c, 404, "NOT_FOUND", "报告不可见或不存在")
 		case errors.Is(err, errRecheck):
 			httpapi.Fail(c, 409, "RECHECK_CONFLICT", err.Error())
+		case errors.Is(err, errPendingCharge):
+			httpapi.Fail(c, 409, "BILLING_PENDING", err.Error())
 		default:
 			if !httpapi.DatabaseError(c, err) {
 				c.JSON(202, gin.H{"analysisId": id})

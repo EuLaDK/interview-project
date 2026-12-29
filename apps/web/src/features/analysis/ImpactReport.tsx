@@ -6,12 +6,15 @@ import { useProject } from "@/components/layout/ProjectLayout";
 import GroupReview from "@/features/approvals/GroupReview";
 import ReturnProposal from "@/features/approvals/ReturnProposal";
 import ChangeProposal from "./ChangeProposal";
+import { waitingForGroup } from "./groupStatus";
+import PeerReview from "./PeerReview";
 import QuestionPanel from "./QuestionPanel";
 import Recheck from "./Recheck";
 
 export const labels = {
   QUEUED: "等待分析",
   RUNNING: "分析中",
+  PAUSED: "分析已暂停",
   FAILED: "分析失败",
   WAITING: "待核实",
   READY: "待审批",
@@ -24,11 +27,56 @@ export default function ImpactReport({ analysisId }: { analysisId: string }) {
   const { base, project } = useProject();
   const reports = [...project.reports].reverse();
   const report = reports.find((item) => item.id === analysisId);
+  const batch = report?.batchId
+    ? [
+        ...new Map(
+          project.reports
+            .filter((r) => r.batchId === report.batchId)
+            .map((r) => [r.groupId, r]),
+        ).values(),
+      ]
+    : [];
   const query = useSearchParams();
   const target = report?.requirementId || query.get("target") || undefined;
   return (
     <>
       <h1>影响分析</h1>
+      {!!batch.length && (
+        <section aria-label="本批执行组">
+          {report && (
+            <PeerReview
+              key={
+                report.id +
+                batch
+                  .map((item) => item.id + item.status + item.version)
+                  .join("/")
+              }
+              report={report}
+            />
+          )}
+          <h2>
+            批次 {report?.batchId} · 已发布{" "}
+            {batch.filter((r) => r.status === "APPLIED").length}/{batch.length}{" "}
+            组
+          </h2>
+          {batch.map((item) => (
+            <Link
+              key={item.id}
+              href={base + "/analyses/" + item.id}
+              aria-current={item.id === analysisId ? "page" : undefined}
+            >
+              {item.groupId} · {project.requirements[item.requirementId]?.title}{" "}
+              ·{" "}
+              {waitingForGroup(item, reports)
+                ? "等待前置组"
+                : labels[item.status]}
+              {item.prerequisites?.length
+                ? " · 依赖 " + item.prerequisites.join("、")
+                : " · 独立组"}
+            </Link>
+          ))}
+        </section>
+      )}
       <div className="columns">
         <section>
           <ChangeProposal
@@ -43,7 +91,10 @@ export default function ImpactReport({ analysisId }: { analysisId: string }) {
               href={base + "/analyses/" + item.id}
               aria-current={report?.id === item.id ? "page" : undefined}
             >
-              {item.id} · {labels[item.status]}
+              {item.id} ·{" "}
+              {waitingForGroup(item, reports)
+                ? "等待前置组"
+                : labels[item.status]}
             </Link>
           ))}
         </section>
@@ -55,9 +106,13 @@ export default function ImpactReport({ analysisId }: { analysisId: string }) {
           ) : (
             <>
               <small>
-                {report.id} · v{report.version} · {labels[report.status]}
+                {report.id} · v{report.version} ·{" "}
+                {waitingForGroup(report, reports)
+                  ? "等待前置组"
+                  : labels[report.status]}
               </small>
               <h2>{report.proposedDescription}</h2>
+              {report.retireReason && <p>废弃理由 · {report.retireReason}</p>}
               {["APPLIED", "REJECTED"].includes(report.status) && (
                 <Link href={`${base}/decisions#${report.id}`}>
                   {report.status === "APPLIED" ? "发布" : "退回"}回执 · R-
@@ -98,11 +153,38 @@ export default function ImpactReport({ analysisId }: { analysisId: string }) {
                   条来源，复用 {entry.reused} 条。
                 </p>
               ))}
-              {["QUEUED", "RUNNING"].includes(report.status) && (
+              {report.retryAt && (
                 <p role="status">
-                  正在核对影响范围，可以关闭页面，稍后从分析记录继续查看。
+                  {report.error} · 已尝试 {report.attempts}/3 次，将于{" "}
+                  {new Date(report.retryAt).toLocaleTimeString("zh-CN")} 重试。
                 </p>
               )}
+              {report.status === "PAUSED" && (
+                <p role="alert">
+                  {report.error}。提案已保留。
+                  {report.pauseReason === "BUDGET" ? (
+                    project.role === "Owner" ? (
+                      <Link href={base + "/settings#model-usage"}>
+                        核对预算后恢复
+                      </Link>
+                    ) : (
+                      "请联系项目负责人核对预算。"
+                    )
+                  ) : report.pauseReason === "POLICY" ? (
+                    <Link href="/projects">核对团队策略与个人授权</Link>
+                  ) : report.pauseReason === "BILLING" ? (
+                    "请先核对上次调用的结算结果，避免重复付费。"
+                  ) : (
+                    "已达自动尝试上限。"
+                  )}
+                </p>
+              )}
+              {!report.retryAt &&
+                ["QUEUED", "RUNNING"].includes(report.status) && (
+                  <p role="status">
+                    正在核对影响范围，可以关闭页面，稍后从分析记录继续查看。
+                  </p>
+                )}
               {report.status === "FAILED" && (
                 <p role="alert">{report.error} 可使用左侧提案重新提交分析。</p>
               )}

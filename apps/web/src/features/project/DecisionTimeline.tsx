@@ -89,6 +89,7 @@ export default function DecisionTimeline() {
             {report.status === "APPLIED" ? "已发布" : "已退回"} · R-{report.id}
           </small>
           <h2>{report.proposedDescription}</h2>
+          {report.retireReason && <p>废弃理由 · {report.retireReason}</p>}
           {report.submittedBy && report.submittedAt && (
             <p>
               {report.previousReport ? "发起复核" : "提交提案"} ·{" "}

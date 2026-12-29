@@ -9,6 +9,7 @@ import {
 } from "lucide-react";
 import Link from "next/link";
 import { useProject } from "@/components/layout/ProjectLayout";
+import { waitingForGroup } from "@/features/analysis/groupStatus";
 import Interview from "@/features/requirements/Interview";
 
 export default function Overview() {
@@ -23,7 +24,10 @@ export default function Overview() {
   );
   const unfinished = published.filter((card) => card.delivery !== "COMPLETED");
   const waiting = pending.filter((report) => report.status === "WAITING");
-  const ready = pending.filter((report) => report.status === "READY");
+  const blocked = pending.filter((report) => waitingForGroup(report, reports));
+  const ready = pending.filter(
+    (report) => report.status === "READY" && !blocked.includes(report),
+  );
   const focus = pending.at(-1) || reports.at(-1);
   const current = focus
     ? requirements[focus.requirementId]
@@ -56,6 +60,7 @@ export default function Overview() {
   const statusLabels = {
     QUEUED: "等待分析",
     RUNNING: "分析中",
+    PAUSED: "分析已暂停",
     WAITING: "待核实",
     READY: "待审批",
     APPLIED: "已发布",
@@ -204,7 +209,11 @@ export default function Overview() {
             <section id="pending" aria-label="待处理提案">
               <h2>
                 待核实 {waiting.length} · 待审批 {ready.length} · 分析中{" "}
-                {pending.length - waiting.length - ready.length}
+                {pending.length -
+                  waiting.length -
+                  ready.length -
+                  blocked.length}
+                {!!blocked.length && ` · 等待前置组 ${blocked.length}`}
               </h2>
               {pending.map((report) => (
                 <Link key={report.id} href={`${base}/analyses/${report.id}`}>
@@ -212,7 +221,9 @@ export default function Overview() {
                   {requirements[report.requirementId]?.title ??
                     report.requirementId}
                   <small className="push">
-                    {statusLabels[report.status]}
+                    {blocked.includes(report)
+                      ? "等待前置组"
+                      : statusLabels[report.status]}
                     {report.groups.map(
                       (group) =>
                         ` · ${group.id} ${group.blockedBy.length ? group.blockedBy.length + " 项待答" : group.changes.length + " 条变更"}`,
@@ -228,7 +239,12 @@ export default function Overview() {
               {current?.title || "从第一条需求开始"}
             </h2>
             <small>
-              {current?.id} · {focus ? statusLabels[focus.status] : "待提案"}
+              {current?.id} ·{" "}
+              {focus
+                ? blocked.includes(focus)
+                  ? "等待前置组"
+                  : statusLabels[focus.status]
+                : "待提案"}
             </small>
             <p>{current?.description || "保存草稿，核对引用，再提交审核。"}</p>
             {focus && focus.status !== "APPLIED" && (
@@ -251,7 +267,10 @@ export default function Overview() {
             <h2>项目动态</h2>
             {events.map((report) => (
               <Link key={report.id} href={base + "/analyses/" + report.id}>
-                {report.id} · {statusLabels[report.status]}
+                {report.id} ·{" "}
+                {blocked.includes(report)
+                  ? "等待前置组"
+                  : statusLabels[report.status]}
               </Link>
             ))}
             {!events.length && (

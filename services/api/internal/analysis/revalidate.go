@@ -6,6 +6,7 @@ import (
 	"gorm.io/gorm"
 	"slices"
 	"time"
+	"traceplan/api/internal/platform/aiclient"
 	"traceplan/api/internal/platform/httpapi"
 	"traceplan/api/internal/project"
 	"traceplan/api/internal/requirement"
@@ -75,12 +76,13 @@ func restoreReport(db *gorm.DB, c *gin.Context, version int) error {
 	if !InputsCurrent(old, cards) {
 		return errRevalidate
 	}
-	fresh := &project.Report{Requirement: old.Requirement, Proposal: old.Proposal, Base: old.Base, PreviousReport: old.ID}
+	fresh := &project.Report{Requirement: old.Requirement, Proposal: old.Proposal, Base: old.Base, PreviousReport: old.ID, RetireReason: old.RetireReason}
+	fresh.GroupID = old.GroupID
 	inputs, err := priorInputs(db, fresh)
 	if err != nil {
 		return err
 	}
-	if err := analyze(db, fresh, cards, false, &inputs); err != nil {
+	if err := analyze(aiclient.WithReport(db, old.ID, 0), fresh, cards, false, &inputs); err != nil {
 		return errUnavailable
 	}
 	if err := addReviewReasons(db, fresh, cards); err != nil {

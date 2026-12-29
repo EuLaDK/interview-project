@@ -2,6 +2,17 @@ import { useState } from "react";
 import { request } from "@/lib/api/client";
 
 export type Budget = {
+  holds?: {
+    requestId: string;
+    provider?: string;
+    policyVersion?: number;
+    task: string;
+    model: string;
+    payer: string;
+    ceilingMicros: number;
+    createdAt: string;
+  }[];
+  reservedMicros: number;
   version: number;
   limitCents: number;
   warnPercent: number;
@@ -57,6 +68,35 @@ export default function MonthlyBudget({
   return (
     <article>
       <b>{month} 项目预算</b>
+      {budget.reservedMicros > 0 && (
+        <details>
+          <summary>
+            调用预留 ¥{(budget.reservedMicros / 1000000).toFixed(6)}
+            ，剩余额度已扣除此金额。
+          </summary>
+          <p>
+            按发起时间排列，最多显示最早的 25
+            笔。未确认扣费结果的请求会保留额度。
+          </p>
+          {budget.holds?.map((item) => (
+            <p key={item.requestId}>
+              <code>{item.requestId}</code> · {item.task} · {item.model} ·{" "}
+              {item.provider &&
+                `${item.provider} · 策略 v${item.policyVersion} · `}
+              {item.payer} · ¥{(item.ceilingMicros / 1000000).toFixed(6)}
+              <br />
+              {new Date(item.createdAt)
+                .toISOString()
+                .slice(0, 19)
+                .replace("T", " ")}{" "}
+              UTC
+            </p>
+          ))}
+          <button type="button" disabled={busy} onClick={refresh}>
+            刷新预留明细
+          </button>
+        </details>
+      )}
       {budget.state === "UNSET" ? (
         <p>该月未设置预算。</p>
       ) : (

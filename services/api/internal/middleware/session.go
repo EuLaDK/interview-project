@@ -18,7 +18,7 @@ func Session(db *gorm.DB) gin.HandlerFunc {
 		// 每次请求都重新查成员关系。令牌只代表身份，移除成员后旧令牌也读不到项目。
 		result := db.WithContext(ctx.Request.Context()).Raw(`SELECT u.id,u.email,m.role,p.id AS project FROM app.sessions s
  JOIN app.users u ON s.user_id=u.id LEFT JOIN app.projects p ON 'P-'||p.number=?
- LEFT JOIN app.project_members m ON m.user_id=u.id AND m.project_id=p.id
+ LEFT JOIN app.project_access m ON m.user_id=u.id AND m.project_id=p.id
  WHERE s.token_hash=? AND s.expires_at>now()`, ctx.Param("project"), auth.Digest(token)).Scan(&user)
 		if httpapi.DatabaseError(ctx, result.Error) {
 			return
@@ -29,7 +29,10 @@ func Session(db *gorm.DB) gin.HandlerFunc {
 		}
 		ctx.Set("userID", user.ID)
 		ctx.Set("email", user.Email)
-		if ctx.FullPath() == "/api/v1/projects" || ctx.FullPath() == "/api/v1/inbox" {
+		switch ctx.FullPath() {
+		case "/api/v1/projects", "/api/v1/inbox", "/api/v1/model-keys", "/api/v1/workspaces",
+			"/api/v1/workspaces/:workspace/members", "/api/v1/workspaces/:workspace/unmanaged", "/api/v1/workspaces/:workspace/key-grants",
+			"/api/v1/workspaces/:workspace/model-policy", "/api/v1/workspaces/:workspace/model-policy/history":
 			ctx.Next()
 			return
 		}
@@ -41,7 +44,7 @@ func Session(db *gorm.DB) gin.HandlerFunc {
 		manageMembers := strings.HasSuffix(route, "/members")
 		decide := strings.HasSuffix(route, "/answers")
 		// 审批事务区分读取本人已有回执和首次执行。新审批仍须在持有成员锁时验证管理权限。
-		const group = "/api/v1/projects/:project/analyses/:report/groups/G-1/"
+		const group = "/api/v1/projects/:project/analyses/:report/groups/:group/"
 		receipt := route == group+"approve" || route == group+"reject"
 		write := ctx.Request.Method != "GET" && !(ctx.Request.Method == "POST" && (route == "/api/v1/projects/:project/search" || receipt))
 		if (manageMembers && user.Role != "Owner") || (write && user.Role == "Viewer") || (decide && !permission.CanApprove(user.Role)) {

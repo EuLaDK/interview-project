@@ -20,6 +20,16 @@ type fakeIssues struct {
 }
 
 func (f *fakeIssues) RoundTrip(r *http.Request) (*http.Response, error) {
+	if strings.HasPrefix(r.URL.Path, "/repos/demo/test/pulls/7") {
+		if r.Method != "GET" || r.Header.Get("Authorization") != "Bearer test-pull-only" {
+			f.t.Fatal("PR 读取凭据错误")
+		}
+		data := `{"number":7,"changed_files":1,"base":{"repo":{"id":42},"sha":"base"},"head":{"sha":"sample-head"}}`
+		if strings.HasSuffix(r.URL.Path, "/files") {
+			data = `[{"filename":"export_test.go","status":"modified","additions":1,"patch":"+checkExport()"}]`
+		}
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(data))}, nil
+	}
 	if r.URL.Host != "api.github.com" || r.Header.Get("Authorization") != "Bearer test-only" {
 		f.t.Fatal("不应发送这个请求")
 	}

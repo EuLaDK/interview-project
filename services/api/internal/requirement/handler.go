@@ -28,7 +28,7 @@ func Register(api *gin.RouterGroup, db *gorm.DB) {
 			var record RequirementVersion
 			result := conn.Raw(`SELECT v.* FROM app.requirement_versions v
                 JOIN app.requirements r ON r.id=v.requirement_id
-                JOIN app.project_members m ON m.project_id=r.project_id
+                JOIN app.project_access m ON m.project_id=r.project_id
                 WHERE r.project_id=? AND m.user_id=? AND r.code=? AND v.version=? AND v.version<=r.version`,
 				project.Current(conn), ctx.GetString("userID"), ctx.Param("id"), version).Scan(&record)
 			if httpapi.DatabaseError(ctx, result.Error) {

@@ -23,7 +23,7 @@ func InputsCurrent(report *project.Report, cards map[string]project.Card) bool {
 	for _, group := range report.Groups {
 		for _, change := range group.Changes {
 			card, ok := cards[change.ID]
-			if !ok || card.Version != change.Base || card.Description != change.Before {
+			if !ok || card.Status == "DEPRECATED" || card.Version != change.Base || card.Description != change.Before {
 				return false
 			}
 		}

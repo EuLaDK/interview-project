@@ -1,5 +1,5 @@
 import Link from "next/link";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useProject } from "@/components/layout/ProjectLayout";
 import { request } from "@/lib/api/client";
 import IndexStatus from "./IndexStatus";
@@ -45,6 +45,17 @@ export default function KnowledgeSearch() {
   const [hits, setHits] = useState<Hit[]>();
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
+  const turn = useRef(0);
+  useEffect(() => {
+    function clear() {
+      turn.current++;
+      setHits(undefined);
+      setLoading(false);
+      setError("");
+    }
+    document.addEventListener("visibilitychange", clear);
+    return () => document.removeEventListener("visibilitychange", clear);
+  }, []);
   return (
     <section>
       <h2>检索已确认需求和可见文档</h2>
@@ -61,12 +72,14 @@ export default function KnowledgeSearch() {
           setLoading(true);
           setError("");
           setHits(undefined);
+          const current = ++turn.current;
           try {
-            setHits(await request<Hit[]>("/search", params));
+            const results = await request<Hit[]>("/search", params);
+            if (current === turn.current) setHits(results);
           } catch (err) {
-            setError((err as Error).message);
+            if (current === turn.current) setError((err as Error).message);
           } finally {
-            setLoading(false);
+            if (current === turn.current) setLoading(false);
           }
         }}
       >

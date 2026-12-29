@@ -6,7 +6,13 @@ export async function request<T>(
   key = "",
 ): Promise<T> {
   const auth = path.startsWith("/auth/");
-  const scoped = !auth && path !== "/projects" && path !== "/inbox";
+  const scoped =
+    !auth &&
+    path !== "/projects" &&
+    path !== "/inbox" &&
+    path !== "/model-keys" &&
+    path !== "/workspaces" &&
+    !path.startsWith("/workspaces/");
   const code = window.location.pathname.match(
     /^\/w\/W-\d+\/p\/(P-\d+)(?:\/|$)/,
   )?.[1];

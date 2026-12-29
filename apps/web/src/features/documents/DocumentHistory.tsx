@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { request } from "@/lib/api/client";
 import DocumentComments from "./DocumentComments";
 import DocumentEditor from "./DocumentEditor";
+import DocumentExport from "./DocumentExport";
 import RevisionDiff, { type Revision } from "./RevisionDiff";
 
 export default function DocumentHistory({
@@ -88,6 +89,9 @@ function RevisionPicker({
           <h3>
             {item.title} · v{item.version} 保存时的内容
           </h3>
+          {item.version !== version && (
+            <DocumentExport id={id} version={item.version} />
+          )}
           <DocumentEditor
             key={item.version}
             source={item}

@@ -16,7 +16,7 @@ var ErrBlocked = errors.New("group blocked")
 var ErrKey = errors.New("idempotency key reused")
 var ErrPermission = errors.New("approval permission revoked")
 
-func Decide(tx *gorm.DB, id, key string, version int, userID, reason string) (json.RawMessage, error) {
+func Decide(tx *gorm.DB, id, groupID, key string, version int, userID, reason string) (json.RawMessage, error) {
 	// 同一个项目串行发布。网络断开重试时，用相同的请求编号读取第一次保存的回执。
 	var revision int64
 	if err := tx.Raw("SELECT knowledge_revision FROM app.projects WHERE id=? FOR UPDATE", project.Current(tx)).Scan(&revision).Error; err != nil {
@@ -42,6 +42,15 @@ func Decide(tx *gorm.DB, id, key string, version int, userID, reason string) (js
 		return nil, result.Error
 	}
 	if result.RowsAffected > 0 {
+		var saved struct {
+			GroupID string `json:"groupId"`
+		}
+		if err := json.Unmarshal([]byte(previous.Receipt), &saved); err != nil {
+			return nil, err
+		}
+		if saved.GroupID != groupID {
+			return nil, ErrKey
+		}
 		// 角色降级后仅可重读本人留下的回执。旧版无操作人信息的回执不放宽权限。
 		if !permission.CanApprove(actor.Role) && previous.Actor != userID {
 			return nil, ErrPermission
@@ -62,6 +71,9 @@ func Decide(tx *gorm.DB, id, key string, version int, userID, reason string) (js
 		return nil, ErrBlocked
 	}
 	group := &report.Groups[0]
+	if group.ID != groupID {
+		return nil, gorm.ErrRecordNotFound
+	}
 	if group.Status == "STALE" || group.Version != version || max(report.KnowledgeRevision, report.CheckedRevision) != revision {
 		return nil, requirement.ErrConflict
 	}
@@ -76,6 +88,15 @@ func Decide(tx *gorm.DB, id, key string, version int, userID, reason string) (js
 	if group.Status != "READY" || len(group.Blocked) > 0 {
 		return nil, ErrBlocked
 	}
+	for _, prereq := range report.Prerequisites {
+		var applied bool
+		if err := tx.Raw(`SELECT EXISTS(SELECT 1 FROM app.analyses WHERE project_id=? AND report->>'batchId'=? AND report->>'groupId'=? AND report->>'status'='APPLIED')`, project.Current(tx), report.BatchID, prereq).Scan(&applied).Error; err != nil {
+			return nil, err
+		}
+		if !applied {
+			return nil, ErrBlocked
+		}
+	}
 	cards, err := requirement.Cards(tx)
 	if err != nil {
 		return nil, err
@@ -89,6 +110,16 @@ func Decide(tx *gorm.DB, id, key string, version int, userID, reason string) (js
 		card := cards[change.ID]
 		card.Description = change.After
 		card.Version++
+		if report.RetireReason != "" {
+			if len(group.Changes) != 1 || change.ID != report.Requirement || change.Before != change.After {
+				return nil, requirement.ErrConflict
+			}
+			if err := requirement.Retire(tx, card); err != nil {
+				return nil, err
+			}
+			versions[card.ID] = card.Version
+			continue
+		}
 		if err := requirement.Publish(tx, card); err != nil {
 			return nil, err
 		}
@@ -125,5 +156,8 @@ func archive(tx *gorm.DB, report *project.Report, key, userID, status string, ve
 	if status == "REJECTED" {
 		return receipt, nil
 	}
-	return receipt, knowledge.AdvanceRevision(tx, "PUBLISH", report.ID, 0)
+	if err := knowledge.AdvanceRevision(tx, "PUBLISH", report.ID, 0); err != nil {
+		return nil, err
+	}
+	return receipt, analysis.RequeueBatch(tx, report)
 }

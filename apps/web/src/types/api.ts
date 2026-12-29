@@ -1,6 +1,13 @@
 import type { Card } from "@/features/requirements/types";
 
 export type Report = {
+  attempts?: number;
+  retryAt?: string;
+  pauseReason?: "BUDGET" | "POLICY" | "BILLING" | "RETRY_LIMIT";
+  triggeredBy?: string;
+  batchId?: string;
+  groupId?: string;
+  prerequisites?: string[];
   submittedBy?: string;
   submittedAt?: string;
   previousReport?: string;
@@ -24,6 +31,7 @@ export type Report = {
   status:
     | "QUEUED"
     | "RUNNING"
+    | "PAUSED"
     | "FAILED"
     | "WAITING"
     | "READY"
@@ -35,6 +43,9 @@ export type Report = {
   returnReason?: string;
   error?: string;
   proposedDescription: string;
+  retireReason?: string;
+  reviewer?: string;
+  assignments?: { by: string; to: string; at: string }[];
   approvedAt?: string;
   approvedBy?: string;
   findings: {
@@ -92,6 +103,10 @@ export type ProjectDocument = {
 };
 
 export type Project = {
+  internal: boolean;
+  teamMember: boolean;
+  inherited: boolean;
+  visibilityVersion: number;
   name: string;
   workspace: string;
   workspaceName: string;

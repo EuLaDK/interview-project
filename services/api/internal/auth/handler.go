@@ -11,8 +11,9 @@ import (
 
 const CookieName = "traceplan_session"
 
-func Register(router *gin.Engine, db *gorm.DB) {
+func Register(router *gin.Engine, db *gorm.DB, transport http.RoundTripper) {
 	api := router.Group("/api/v1/auth")
+	registerGithub(api, db, loginConfig(transport))
 	handle := func(action func(*gorm.DB, string, string) (string, error)) gin.HandlerFunc {
 		return func(ctx *gin.Context) {
 			input, ok := httpapi.Bind[struct{ Email, Password string }](ctx)
@@ -21,7 +22,7 @@ func Register(router *gin.Engine, db *gorm.DB) {
 			}
 			email := strings.ToLower(strings.TrimSpace(input.Email))
 			address, err := mail.ParseAddress(email)
-			if err != nil || address.Address != email || len(email) > 254 || len(input.Password) < 8 || len(input.Password) > 72 {
+			if err != nil || address.Address != email || strings.HasSuffix(email, "@github.invalid") || len(email) > 254 || len(input.Password) < 8 || len(input.Password) > 72 {
 				httpapi.Fail(ctx, 400, "INVALID", "请填写有效邮箱及 8 至 72 字节密码")
 				return
 			}

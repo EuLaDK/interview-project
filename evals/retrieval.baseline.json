@@ -1,0 +1,10 @@
+{
+  "caseDigest": "70f9d4756f8797d0231611917e6d67265726728df7b544e81c3ce7e19502a8c4",
+  "goldDigest": "9b1a0f3b1adceb637998d7f7875fe813c1d8c481cd9dd7e538f39fcf4d28918b",
+  "limit": 3,
+  "modes": {
+    "keyword": {"hits": 10, "returned": 21, "missed": {"graph": ["REQ-002"]}},
+    "vector": {"hits": 10, "returned": 21, "missed": {"graph": ["REQ-002"]}},
+    "hybrid": {"hits": 11, "returned": 22, "missed": {}}
+  }
+}

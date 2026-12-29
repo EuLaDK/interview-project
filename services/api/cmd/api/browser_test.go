@@ -16,6 +16,7 @@ import (
 
 // 用独立的 HTTP 测试服务运行真实路由，所有接口共用一个可回滚事务，避免污染演示数据。
 func TestBrowser(t *testing.T) {
+	temporaryKey(t)
 	dsn := os.Getenv("TRACEPLAN_TEST_DATABASE_URL")
 	if dsn == "" || os.Getenv("TRACEPLAN_BROWSER_TEST") != "1" {
 		t.Skip("需要本地演示库、Web、AI 和 Playwright")
@@ -26,7 +27,10 @@ func TestBrowser(t *testing.T) {
 	}
 	tx := db.Begin()
 	defer tx.Rollback()
-	router := routes(tx)
+	t.Setenv("TRACEPLAN_GITHUB_LOGIN_ID", "local")
+	t.Setenv("TRACEPLAN_GITHUB_LOGIN_SECRET", "fake")
+	t.Setenv("TRACEPLAN_GITHUB_LOGIN_CALLBACK", "http://127.0.0.1:3000/api/v1/auth/github/callback")
+	router := routesWithTransport(tx, &fakeLogin{t, 782, true, "user:email", "browser@example.test"})
 	// 浏览器会并行加载多个接口，测试事务只有一条数据库连接。
 	var txMu sync.Mutex
 	// 仅测试服务器提供此入口，向同一回滚事务的 GitHub 路由投递本地签名样本。
@@ -48,8 +52,15 @@ func TestBrowser(t *testing.T) {
 			}
 		}
 		if request.Method == "POST" {
-			if _, err := analysis.ProcessNext(tx); err != nil {
-				t.Error(err)
+			for {
+				done, err := analysis.ProcessNext(tx)
+				if err != nil {
+					t.Error(err)
+					break
+				}
+				if !done {
+					break
+				}
 			}
 		}
 	}))

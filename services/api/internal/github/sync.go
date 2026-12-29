@@ -78,12 +78,30 @@ func (g *issueClient) issue(ctx context.Context, url, state string) (remoteIssue
 func RegisterIssueSync(api *gin.RouterGroup, db *gorm.DB, transport http.RoundTripper) {
 	g := issueClient{token: os.Getenv("TRACEPLAN_GITHUB_ISSUES_TOKEN"), name: os.Getenv("TRACEPLAN_GITHUB_REPOSITORY"), code: os.Getenv("TRACEPLAN_GITHUB_PROJECT"), client: http.Client{Transport: transport, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}
 	g.repository, _ = strconv.ParseInt(os.Getenv("TRACEPLAN_GITHUB_REPOSITORY_ID"), 10, 64)
+	webhook := os.Getenv("TRACEPLAN_GITHUB_WEBHOOK_SECRET") != ""
+	reader := g
+	reader.token = os.Getenv("TRACEPLAN_GITHUB_PULLS_TOKEN")
+	bound := func(c *gin.Context) bool {
+		return g.repository > 0 && c.Param("project") == g.code && pullLink.MatchString("https://github.com/"+g.name+"/pull/1")
+	}
+	api.GET("/github/connection", func(c *gin.Context) {
+		if c.GetString("role") != "Owner" {
+			httpapi.Fail(c, 403, "FORBIDDEN", "仅项目负责人可查看仓库配置")
+			return
+		}
+		if !bound(c) {
+			c.JSON(200, gin.H{"configured": false})
+			return
+		}
+		c.JSON(200, gin.H{"configured": true, "repository": g.name, "repositoryId": strconv.FormatInt(g.repository, 10), "webhook": webhook, "issueSync": g.token != "", "readCode": reader.token != ""})
+	})
+	api.GET("/github/pulls/:number/files", reader.pullFiles(db, bound))
 	api.POST("/tasks/:id/issue-sync", func(c *gin.Context) {
 		if c.GetString("role") != "Owner" {
 			httpapi.Fail(c, 403, "FORBIDDEN", errOwner.Error())
 			return
 		}
-		if g.token == "" || g.repository < 1 || c.Param("project") != g.code || !pullLink.MatchString("https://github.com/"+g.name+"/pull/1") {
+		if g.token == "" || !bound(c) {
 			httpapi.Fail(c, 403, "DISABLED", "当前项目未启用 GitHub Issue 写入授权")
 			return
 		}

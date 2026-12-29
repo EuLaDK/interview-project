@@ -16,6 +16,15 @@ const edge = (source, target, id) => ({
 const out = edge(center.id, mail.id, 1);
 const incoming = edge(mail.id, center.id, 2);
 const graph = { currentVersion: 1, documents: [], relations: [out, incoming] };
+
+test("废弃后双向依赖均失效，提示核对文档，不把原文引用当成新增",()=>{
+  const retire={id:"A-4",retireReason:"旧版已停用",proposedDescription:center.description,
+    findings:[],groups:[{changes:[{resourceId:center.id,after:center.description}]}]}
+  const docs=[{id:11,title:"手册",version:2}]
+  const items=neighbors(center,{...graph,documents:docs},project,retire)
+  assert.deepEqual(items.map(item=>item.status),["可能失效","可能失效","可能失效"])
+  assert.deepEqual(neighbors(center,{...graph,relations:[]},project,retire),[])
+})
 const preview = (after, proposedDescription = center.description) => ({
   id: "A-3", proposedDescription, findings: [],
   groups: [{ changes: [{ resourceId: center.id, after: proposedDescription },

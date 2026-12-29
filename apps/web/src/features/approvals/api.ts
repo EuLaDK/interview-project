@@ -17,23 +17,28 @@ async function decide(path: string, body: object, key: string) {
   }
 }
 
-export function approveGroup(id: string, expectedVersion: number) {
+export function approveGroup(
+  id: string,
+  group: string,
+  expectedVersion: number,
+) {
   // 同一组同一版本始终使用相同的幂等键，网络断开后重试不会重复发布。
   return decide(
-    `/analyses/${id}/groups/G-1/approve`,
+    `/analyses/${id}/groups/${group}/approve`,
     { expectedVersion },
-    `${id}-G-1-${expectedVersion}`,
+    `${id}-${group}-${expectedVersion}`,
   );
 }
 
 export function returnGroup(
   id: string,
+  group: string,
   expectedVersion: number,
   reason: string,
 ) {
   return decide(
-    `/analyses/${id}/groups/G-1/reject`,
+    `/analyses/${id}/groups/${group}/reject`,
     { expectedVersion, reason },
-    `${id}-G-1-return-${expectedVersion}`,
+    `${id}-${group}-return-${expectedVersion}`,
   );
 }

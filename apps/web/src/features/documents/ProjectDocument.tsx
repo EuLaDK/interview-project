@@ -8,6 +8,7 @@ import type { ProjectDocument as DocumentData } from "@/types/api";
 import { documentContent } from "./content";
 import DocumentComments from "./DocumentComments";
 import DocumentEditor from "./DocumentEditor";
+import DocumentExport from "./DocumentExport";
 import DocumentHistory from "./DocumentHistory";
 import DocumentImport from "./DocumentImport";
 
@@ -249,6 +250,7 @@ function DocumentPage({
               <small>
                 v{current.version} · {scopes[current.visibility]}
               </small>
+              <DocumentExport id={current.id} version={current.version} />
               {canEdit(current) && (
                 <button
                   type="button"
@@ -268,7 +270,7 @@ function DocumentPage({
                 </p>
               )}
             <DocumentHistory
-              key={`history-${current.id}-${current.version}-${project.role}`}
+              key={`history-${current.id}-${current.version}-${project.role}-${project.inherited}`}
               id={current.id}
               version={current.version}
               initial={
@@ -284,7 +286,7 @@ function DocumentPage({
               source={current}
             />
             <DocumentComments
-              key={`comments-${current.id}-${current.version}-${project.role}`}
+              key={`comments-${current.id}-${current.version}-${project.role}-${project.inherited}`}
               id={current.id}
               version={current.version}
               body={current.body}

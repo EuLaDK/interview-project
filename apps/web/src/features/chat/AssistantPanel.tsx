@@ -1,6 +1,6 @@
 import { Sparkles, X } from "lucide-react";
 import Link from "next/link";
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useProject } from "@/components/layout/ProjectLayout";
 import {
   type Hit,
@@ -54,6 +54,21 @@ export default function AssistantPanel() {
   const turn = useRef(0);
   const [session, setSession] = useState(0);
   const { base, project } = useProject();
+  useEffect(() => {
+    function clearResults() {
+      if (!dialog.current?.open) return;
+      turn.current++;
+      setLoading(false);
+      setResponse(null);
+      setSession((n) => n + 1);
+    }
+    document.addEventListener("visibilitychange", clearResults);
+    window.addEventListener("pagehide", clearResults);
+    return () => {
+      document.removeEventListener("visibilitychange", clearResults);
+      window.removeEventListener("pagehide", clearResults);
+    };
+  }, []);
   async function ask(text: string) {
     if (!text.trim()) return;
     const current = ++turn.current;
@@ -113,7 +128,7 @@ export default function AssistantPanel() {
       if (current === turn.current)
         setResponse(<p role="alert">{(error as Error).message}</p>);
     } finally {
-      setLoading(false);
+      if (current === turn.current) setLoading(false);
     }
   }
   return (
@@ -126,6 +141,7 @@ export default function AssistantPanel() {
         ref={dialog}
         onClose={() => {
           turn.current++;
+          setLoading(false);
           setSession((n) => n + 1);
           setResponse(null);
           setQuestion("");

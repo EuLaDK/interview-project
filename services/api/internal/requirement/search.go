@@ -119,7 +119,7 @@ func registerSearch(api *gin.RouterGroup, db *gorm.DB) {
 			return
 		}
 		var member bool
-		if httpapi.DatabaseError(c, conn.Raw("SELECT EXISTS(SELECT 1 FROM app.project_members WHERE project_id=? AND user_id=?)", project.Current(conn), c.GetString("userID")).Scan(&member).Error) {
+		if httpapi.DatabaseError(c, conn.Raw("SELECT EXISTS(SELECT 1 FROM app.project_access WHERE project_id=? AND user_id=?)", project.Current(conn), c.GetString("userID")).Scan(&member).Error) {
 			return
 		}
 		if !member {

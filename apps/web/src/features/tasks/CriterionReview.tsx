@@ -10,6 +10,7 @@ import {
   result,
   summarize,
 } from "./acceptance";
+import PullFiles from "./PullFiles";
 
 type Props = {
   card: Card;
@@ -61,6 +62,9 @@ export default function CriterionReview({
                 </a>
               ) : (
                 <small>未关联 PR</small>
+              )}
+              {project.role === "Owner" && group.url && (
+                <PullFiles url={group.url} />
               )}
               <p>
                 {group.entries

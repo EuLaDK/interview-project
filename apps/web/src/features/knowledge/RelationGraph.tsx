@@ -149,7 +149,10 @@ function VersionGraph({
             <option value="">当前关系</option>
             {reports.map((item) => (
               <option key={item.id} value={item.id}>
-                {item.id} · {item.proposedDescription.slice(0, 48)}
+                {item.id} ·{" "}
+                {item.retireReason
+                  ? `废弃 · ${item.retireReason.slice(0, 48)}`
+                  : item.proposedDescription.slice(0, 48)}
               </option>
             ))}
           </select>
@@ -166,6 +169,11 @@ function VersionGraph({
         <Link href={`${base}/analyses/${preview.id}`}>
           返回分析报告 · {preview.id}
         </Link>
+      )}
+      {preview?.retireReason && (
+        <p>
+          废弃理由 · {preview.retireReason}。请核对仍引用此需求的文档和任务。
+        </p>
       )}
       {items.length > 0 ? (
         <GraphCanvas

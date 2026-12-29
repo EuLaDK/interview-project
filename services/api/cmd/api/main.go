@@ -45,13 +45,17 @@ func routesWithTransport(db *gorm.DB, transport http.RoundTripper) *gin.Engine {
 			ctx.JSON(200, gin.H{"ok": true, "projects": count})
 		}
 	})
-	auth.Register(router, db)
+	auth.Register(router, db, transport)
 	github.RegisterWebhook(router, db)
 	router.GET("/api/v1/inbox", middleware.Session(db), workspace.Inbox(db))
+	router.PUT("/api/v1/inbox", middleware.Session(db), workspace.Inbox(db))
+	workspace.RegisterTeams(router.Group("/api/v1/workspaces", middleware.Session(db)), db)
+	workspace.RegisterKeys(router.Group("/api/v1/model-keys", middleware.Session(db)), db)
 	directory := router.Group("/api/v1/projects", middleware.Session(db))
 	project.Register(directory, db)
 	api := directory.Group("/:project")
 	api.GET("/model-usage", workspace.ModelUsage(db))
+	api.GET("/model-usage/calls", workspace.ModelCalls(db))
 	api.PUT("/model-usage/budget", workspace.SaveBudget(db))
 	permission.Register(api, db)
 	requirement.Register(api, db)
@@ -65,9 +69,11 @@ func routesWithTransport(db *gorm.DB, transport http.RoundTripper) *gin.Engine {
 	api.GET("", func(ctx *gin.Context) {
 		var data project.Project
 		data.Email = ctx.GetString("email")
-		data.Role = ctx.GetString("role")
 		// 可重复读保证各次查询看到同一时刻的数据，避免页面混用发布前后的版本。
 		err := db.WithContext(ctx.Request.Context()).Transaction(func(tx *gorm.DB) error {
+			if err := tx.Raw("SELECT role,inherited FROM app.project_access WHERE project_id=? AND user_id=?", project.Current(tx), ctx.GetString("userID")).Row().Scan(&data.Role, &data.Inherited); err != nil {
+				return err
+			}
 			var err error
 			if data.Cards, err = requirement.Cards(tx); err != nil {
 				return err
@@ -91,13 +97,24 @@ func routesWithTransport(db *gorm.DB, transport http.RoundTripper) *gin.Engine {
 			if data.Documents, err = document.List(tx, ctx.GetString("userID")); err != nil {
 				return err
 			}
-			var metadata struct{ Name, Workspace, WorkspaceName string }
-			if err := tx.Raw(`SELECT p.name,'W-'||w.number AS workspace,w.name AS workspace_name FROM app.projects p JOIN app.workspaces w ON p.workspace_id=w.id WHERE p.id=?`, project.Current(tx)).Scan(&metadata).Error; err != nil {
+			var metadata struct {
+				Name, Workspace, WorkspaceName string
+				Internal, TeamMember           bool
+				VisibilityVersion              int64
+			}
+			if err := tx.Raw(`SELECT p.name,'W-'||w.number AS workspace,w.name AS workspace_name,p.internal_visible AS internal,p.visibility_version,
+			 EXISTS(SELECT 1 FROM app.workspace_members m WHERE m.workspace_id=w.id AND m.user_id=?) AS team_member
+			 FROM app.projects p JOIN app.workspaces w ON p.workspace_id=w.id WHERE p.id=?`, ctx.GetString("userID"), project.Current(tx)).Scan(&metadata).Error; err != nil {
 				return err
 			}
 			data.Name, data.Workspace, data.WorkspaceName = metadata.Name, metadata.Workspace, metadata.WorkspaceName
+			data.Internal, data.TeamMember, data.VisibilityVersion = metadata.Internal, metadata.TeamMember, metadata.VisibilityVersion
 			return tx.Raw(`SELECT u.email FROM app.users u JOIN app.project_members m ON u.id=m.user_id WHERE m.project_id=? AND m.role<>'Viewer' ORDER BY email`, project.Current(tx)).Scan(&data.Members).Error
 		}, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
+		if err == sql.ErrNoRows {
+			httpapi.Fail(ctx, 404, "NOT_FOUND", "当前账号暂无项目权限")
+			return
+		}
 		if !httpapi.DatabaseError(ctx, err) {
 			ctx.JSON(200, data)
 		}

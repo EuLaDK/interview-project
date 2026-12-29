@@ -10,11 +10,24 @@ import (
 )
 
 type monthlyBudget struct {
-	Version         int64  `json:"version"`
-	LimitCents      int64  `json:"limitCents"`
-	WarnPercent     int64  `json:"warnPercent"`
-	RemainingMicros int64  `json:"remainingMicros"`
-	State           string `json:"state"`
+	Holds           []heldCall `json:"holds,omitempty" gorm:"-"`
+	ReservedMicros  int64      `json:"reservedMicros"`
+	Version         int64      `json:"version"`
+	LimitCents      int64      `json:"limitCents"`
+	WarnPercent     int64      `json:"warnPercent"`
+	RemainingMicros int64      `json:"remainingMicros"`
+	State           string     `json:"state"`
+}
+
+type heldCall struct {
+	Provider      string    `json:"provider,omitempty"`
+	PolicyVersion int64     `json:"policyVersion,omitempty"`
+	RequestID     string    `json:"requestId"`
+	Task          string    `json:"task"`
+	Model         string    `json:"model"`
+	Payer         string    `json:"payer"`
+	CeilingMicros int64     `json:"ceilingMicros"`
+	CreatedAt     time.Time `json:"createdAt"`
 }
 
 func (budget *monthlyBudget) calculate(items []usageRow) {
@@ -24,7 +37,7 @@ func (budget *monthlyBudget) calculate(items []usageRow) {
 	}
 	// 1 分等于 10000 微元。先按原始精度合计，避免多次小额请求逐笔取整后丢失费用。
 	limit := budget.LimitCents * 10000
-	var spent int64
+	spent := budget.ReservedMicros
 	for _, item := range items {
 		spent += item.CostMicros
 	}

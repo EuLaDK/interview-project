@@ -158,6 +158,7 @@ function RequirementView({
       ) : (
         <>
           <h2>{editing.title}</h2>
+          {editing.status === "DEPRECATED" && <p>已废弃 · 仅供历史追溯</p>}
           {editing.delivery && (
             <p>
               {deliveryLabel(editing)} ·{" "}
@@ -180,11 +181,13 @@ function RequirementView({
       {editing.id && (
         <Link href={`${base}/graph?code=${editing.id}`}>查看知识图谱</Link>
       )}
-      {editing.id && project.role !== "Viewer" && (
-        <Link href={`${base}/analyses/new?target=${editing.id}`}>
-          {editing.status === "DRAFT" ? "提交已保存的草稿审核" : "提出变更"}
-        </Link>
-      )}
+      {editing.id &&
+        editing.status !== "DEPRECATED" &&
+        project.role !== "Viewer" && (
+          <Link href={`${base}/analyses/new?target=${editing.id}`}>
+            {editing.status === "DRAFT" ? "提交已保存的草稿审核" : "提出变更"}
+          </Link>
+        )}
       {history
         .filter((card) => card.id === editing.id)
         .map((card) => (

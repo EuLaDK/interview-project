@@ -23,6 +23,7 @@ func registerDiscussions(group *gin.RouterGroup, db *gorm.DB) {
 		conn := db.WithContext(ctx.Request.Context())
 		items := []discussionSummary{}
 		err := conn.Raw(`SELECT id, answers->>'goal' AS goal,saved_at FROM app.interview_discussions
+            JOIN app.project_members USING(project_id,user_id)
             WHERE project_id=? AND user_id=? ORDER BY id DESC`, project.Current(conn), ctx.GetString("userID")).Scan(&items).Error
 		if !httpapi.DatabaseError(ctx, err) {
 			ctx.JSON(200, items)

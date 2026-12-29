@@ -32,7 +32,9 @@ func registerInterview(api *gin.RouterGroup, db *gorm.DB) {
 			Version int
 			Answers string
 		}
-		result := conn.Raw("SELECT version,answers FROM app.private_interviews WHERE project_id=? AND user_id=?", project.Current(conn), c.GetString("userID")).Scan(&row)
+		result := conn.Raw(`SELECT version,answers FROM app.private_interviews
+			JOIN app.project_members USING(project_id,user_id)
+			WHERE project_id=? AND user_id=?`, project.Current(conn), c.GetString("userID")).Scan(&row)
 		if httpapi.DatabaseError(c, result.Error) {
 			return
 		}

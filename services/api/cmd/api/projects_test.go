@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -9,10 +11,12 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
 	"traceplan/api/internal/analysis"
 	"traceplan/api/internal/knowledge"
 	"traceplan/api/internal/platform/database"
 	"traceplan/api/internal/project"
+	"traceplan/api/internal/workspace"
 )
 
 func decodeResult[T any](test *testing.T, body []byte) T {
@@ -22,6 +26,12 @@ func decodeResult[T any](test *testing.T, body []byte) T {
 		test.Fatal(err)
 	}
 	return value
+}
+
+func temporaryKey(test *testing.T) {
+	key := make([]byte, 32)
+	rand.Read(key)
+	test.Setenv("TRACEPLAN_MODEL_KEY_ENCRYPTION", base64.StdEncoding.EncodeToString(key))
 }
 
 func TestPrivateProjects(test *testing.T) {
@@ -36,12 +46,16 @@ func TestPrivateProjects(test *testing.T) {
 	tx := db.Begin()
 	defer tx.Rollback()
 	router := routes(tx)
+	batchKey := "batch-1"
 	var session *http.Cookie
 	call := func(method, path, body string, status int) []byte {
 		test.Helper()
 		req := httptest.NewRequest(method, "/api/v1"+path, strings.NewReader(body))
 		req.Header.Set("Content-Type", "application/json")
 		req.Header.Set("Idempotency-Key", path)
+		if strings.HasSuffix(path, "/analyses/batch") {
+			req.Header.Set("Idempotency-Key", batchKey)
+		}
 		if session != nil {
 			req.AddCookie(session)
 		}
@@ -59,6 +73,25 @@ func TestPrivateProjects(test *testing.T) {
 	call("GET", "/inbox", "", 401)
 	call("POST", "/auth/register", `{"email":"alice@example.test","password":"test-account"}`, 200)
 	alice := session
+	test.Setenv("TRACEPLAN_MODEL_KEY_ENCRYPTION", "")
+	keyBody := `{"provider":"openai","secret":"fake-test-key-1234","expectedVersion":0}`
+	call("PUT", "/model-keys", keyBody, 503)
+	temporaryKey(test)
+	call("PUT", "/model-keys", keyBody, 200)
+	call("PUT", "/model-keys", keyBody, 409)
+	keyList := call("GET", "/model-keys", "", 200)
+	keys := decodeResult[struct {
+		Items []struct {
+			Version int64
+			Mask    string
+		}
+	}](test, keyList)
+	if len(keys.Items) != 1 || keys.Items[0].Mask != "••••1234" || strings.Contains(string(keyList), "fake-test") {
+		test.Fatal("密钥脱敏失败")
+	}
+	keyVersion := keys.Items[0].Version
+	call("PUT", "/model-keys", fmt.Sprintf(`{"provider":"openai","secret":"fake-test-key-5678","expectedVersion":%d}`, keyVersion), 200)
+	call("DELETE", "/model-keys", fmt.Sprintf(`{"provider":"openai","expectedVersion":%d}`, keyVersion), 409)
 	first := decodeResult[project.Summary](test, call("POST", "/projects", `{"name":"甲项目","idea":"创建者的私人目标"}`, 201))
 	if !strings.Contains(string(call("GET", "/projects/"+first.Code+"/interview", "", 200)), "创建者的私人目标") {
 		test.Fatal("初始访谈丢失")
@@ -70,6 +103,9 @@ func TestPrivateProjects(test *testing.T) {
 	call("POST", path+"/requirements", `{"title":"甲","description":"甲的私有草稿"}`, 201)
 	call("POST", "/auth/register", `{"email":"bob@example.test","password":"test-account"}`, 200)
 	bob := session
+	if strings.Contains(string(call("GET", "/model-keys", "", 200)), "5678") {
+		test.Fatal("密钥跨账号可见")
+	}
 	if string(call("GET", "/projects", "", 200)) != "[]" {
 		test.Fatal("新账号可见其他项目")
 	}
@@ -83,14 +119,34 @@ func TestPrivateProjects(test *testing.T) {
 	call("GET", path+cardPath, "", 404)
 	session = alice
 	call("POST", path+"/members", `{"email":"bob@example.test","role":"Viewer"}`, 200)
+	call("POST", path+"/members", `{"email":"bob@example.test","role":"Admin","expectedVersion":1}`, 409)
+	call("POST", path+"/members", `{"email":"bob@example.test","role":"Viewer","expectedVersion":2}`, 200)
+	if events := string(call("GET", path+"/members/history", "", 200)); strings.Count(events, `"subject":"bob@example.test"`) != 1 || !strings.Contains(events, `"actor":"alice@example.test"`) {
+		test.Fatal("授权历史错误", events)
+	}
 	call("POST", path+"/members", `{"email":"bob@example.test","role":"Member"}`, 200)
 	call("POST", path+"/tasks", `{"title":"仅甲可见","status":"待处理","priority":"高","assignee":"bob@example.test"}`, 201)
 	call("POST", path+"/members", `{"email":"bob@example.test","role":"Viewer"}`, 200)
 	session = bob
 	call("GET", path+"/index-status", "", 403)
+	call("GET", path+"/members/history", "", 403)
 	call("POST", path+"/search", `{"q":"查看者只读检索"}`, 200)
 	if !strings.Contains(string(call("GET", "/inbox", "", 200)), "仅甲可见") {
 		test.Fatal("跨项目待办缺少分配给我的任务")
+	}
+	for _, notice := range decodeResult[[]workspace.Item](test, call("GET", "/inbox", "", 200)) {
+		if notice.Title != "仅甲可见" {
+			continue
+		}
+		body := fmt.Sprintf(`{"project":"%s","kind":"TASK","id":"%s","revision":"%s"}`, notice.Project, notice.ID, notice.Revision)
+		call("PUT", "/inbox", strings.Replace(body, notice.Revision, "old", 1), 409)
+		call("PUT", "/inbox", body, 200)
+		if !strings.Contains(string(call("GET", "/inbox", "", 200)), `"read":true`) {
+			test.Fatal("已读未保存")
+		}
+		session = alice
+		call("PUT", "/inbox", body, 409)
+		session = bob
 	}
 	if decodeResult[project.Card](test, call("GET", path+cardPath, "", 200)).Title != "甲" {
 		test.Fatal("同编号读取串项目")
@@ -254,7 +310,23 @@ func TestPrivateProjects(test *testing.T) {
 	}
 	call("GET", privateDoc+"/versions", "", 404)
 	session = alice
-	call("POST", path+"/members", `{"email":"bob@example.test","role":"Remove"}`, 200)
+	memberVersion := decodeResult[[]struct{ Version int }](test, call("GET", path+"/members", "", 200))[0].Version
+	handoff := fmt.Sprintf(`{"email":"bob@example.test","role":"Remove","expectedVersion":%d,"successor":"alice@example.test"`, memberVersion)
+	call("POST", path+"/members", handoff+`,"tasks":[]}`, 409)
+	originalTasks := decodeResult[project.Project](test, call("GET", path, "", 200)).Tasks
+	var assigned project.Task
+	for _, task := range originalTasks {
+		if task.Title == "仅甲可见" {
+			assigned = task
+		}
+	}
+	call("POST", path+"/members", handoff+fmt.Sprintf(`,"tasks":[{"id":%d,"version":%d}]}`, assigned.ID, assigned.Version), 200)
+	if !strings.Contains(string(call("GET", path+"/members/history", "", 200)), `"handedOff":1`) {
+		test.Fatal("缺少任务交接历史")
+	}
+	if !strings.Contains(string(call("GET", "/inbox", "", 200)), "仅甲可见") {
+		test.Fatal("接手人没有收到待办")
+	}
 	call("POST", path+"/members", `{"email":"bob@example.test","role":"Member"}`, 200)
 	session = bob
 	if len(visibleDocs()) != 0 {
@@ -396,7 +468,98 @@ func TestPrivateProjects(test *testing.T) {
 	checkSummary("EMPTY")
 	call("POST", accept, `{"version":1,"kind":"TEST","note":"旧版"}`, 409)
 	usageURL := other + "/model-usage"
+	callsURL := usageURL + "/calls?month=" + time.Now().UTC().Format("2006-01")
+	call("GET", callsURL+"&before=bad", "", 400)
+	if records := string(call("GET", callsURL, "", 200)); !strings.Contains(records, `"attempt":1`) || !strings.Contains(records, `"report":"A-`) || strings.Contains(records, "example.test") {
+		test.Fatal("调用记录未关联报告或泄漏成员资料", records)
+	}
 	budgetURL := usageURL + "/budget"
+	currentMonth := time.Now().UTC().Format("2006-01")
+	call("PUT", budgetURL, fmt.Sprintf(`{"month":"%s","limitCents":100,"warnPercent":80,"expectedVersion":0}`, currentMonth), 200)
+	if err := tx.Exec(`INSERT INTO app.model_usage(project_id,task,model,payer,cost_micros,duration_ms,outcome)
+	SELECT id,'analyze','test-only','FREE',800000,1,'OK' FROM app.projects WHERE 'P-'||number=?`, second.Code).Error; err != nil {
+		test.Fatal(err)
+	}
+	if !strings.Contains(string(call("GET", "/inbox", "", 200)), "本月费用达到预警线") {
+		test.Fatal("到达预警线未提醒")
+	}
+	session = alice
+	if strings.Contains(string(call("GET", "/inbox", "", 200)), "本月费用达到预警线") {
+		test.Fatal("预算外泄")
+	}
+	session = bob
+	call("PUT", budgetURL, fmt.Sprintf(`{"month":"%s","limitCents":80,"warnPercent":80,"expectedVersion":1}`, currentMonth), 200)
+	if !strings.Contains(string(call("GET", "/inbox", "", 200)), "本月付费额度已用尽") {
+		test.Fatal("用尽未提醒")
+	}
+	call("PUT", budgetURL, fmt.Sprintf(`{"month":"%s","limitCents":200,"warnPercent":80,"expectedVersion":2}`, currentMonth), 200)
+	if strings.Contains(string(call("GET", "/inbox", "", 200)), `"kind":"BUDGET"`) {
+		test.Fatal("调整后仍提示预算耗尽")
+	}
+	var projectUUID string
+	if err := tx.Raw("SELECT id FROM app.projects WHERE 'P-'||number=?", second.Code).Scan(&projectUUID).Error; err != nil {
+		test.Fatal(err)
+	}
+	billing := tx.WithContext(project.WithID(context.Background(), projectUUID))
+	hold := workspace.Reservation{RequestID: "usage-1", Task: "analyze", Model: "test-only", Payer: "PROJECT", CeilingMicros: 1200000}
+	if created, err := workspace.Reserve(billing, hold); !created || err != nil {
+		test.Fatal("未能预留", err)
+	}
+	if created, err := workspace.Reserve(billing, hold); created || err != nil {
+		test.Fatal("重复预留", err)
+	}
+	if body := string(call("GET", usageURL, "", 200)); !strings.Contains(body, `"reservedMicros":1200000`) || !strings.Contains(body, `"requestId":"usage-1"`) {
+		test.Fatal("预留金额没有显示")
+	}
+	hold.RequestID = "usage-2"
+	if _, err := workspace.Reserve(billing, hold); err != workspace.ErrBudget {
+		test.Fatal("超额未拒绝", err)
+	}
+	charge := &workspace.Charge{CostMicros: 200000, DurationMS: 1, Outcome: "OK"}
+	for range 2 {
+		if err := workspace.Settle(billing, "usage-1", charge); err != nil {
+			test.Fatal("重复结算不一致", err)
+		}
+	}
+	if !strings.Contains(string(call("GET", usageURL, "", 200)), `"remainingMicros":1000000`) {
+		test.Fatal("结算后余额错误")
+	}
+	hold.CeilingMicros = 1000000
+	if created, err := workspace.Reserve(billing, hold); !created || err != nil {
+		test.Fatal("结算差额不能再用", err)
+	}
+	if err := workspace.Settle(billing, hold.RequestID, nil); err != nil {
+		test.Fatal(err)
+	}
+	if err := workspace.Settle(billing, hold.RequestID, charge); err != workspace.ErrReservation {
+		test.Fatal("已释放金额重复结算")
+	}
+	if err := tx.Exec(`INSERT INTO app.model_usage(project_id,task,model,payer,cost_micros,duration_ms,outcome,created_at)
+	SELECT p.id,'analyze','local-rules','FREE',0,1,CASE WHEN n=1 THEN 'TIMEOUT' ELSE 'OK' END,
+	'2001-02-01T00:00:00Z'::timestamptz+n*interval '1 day'
+	FROM app.projects p CROSS JOIN generate_series(0,28) n WHERE 'P-'||p.number=?`, second.Code).Error; err != nil {
+		test.Fatal(err)
+	}
+	type usagePage struct {
+		Items []struct {
+			ID      int64
+			Outcome string
+		}
+		NextBefore int64
+	}
+	feb := usageURL + "/calls?month=2001-02"
+	firstCalls := decodeResult[usagePage](test, call("GET", feb, "", 200))
+	if len(firstCalls.Items) != 25 || firstCalls.NextBefore != firstCalls.Items[24].ID {
+		test.Fatal("调用记录翻页起点错误")
+	}
+	lastCalls := decodeResult[usagePage](test, call("GET", fmt.Sprintf("%s&before=%d", feb, firstCalls.NextBefore), "", 200))
+	if len(lastCalls.Items) != 3 || lastCalls.NextBefore != 0 || lastCalls.Items[0].ID >= firstCalls.NextBefore {
+		test.Fatal("跨月或分页记录重复")
+	}
+	failures := decodeResult[usagePage](test, call("GET", feb+"&failed=true", "", 200))
+	if len(failures.Items) != 1 || failures.Items[0].Outcome != "TIMEOUT" {
+		test.Fatal("未按失败状态筛选")
+	}
 	budgetBody := `{"month":"2001-01","limitCents":15000,"warnPercent":80,"expectedVersion":0}`
 	call("PUT", budgetURL, strings.Replace(budgetBody, "80", "101", 1), 400)
 	call("PUT", budgetURL, budgetBody, 200)
@@ -495,6 +658,7 @@ func TestPrivateProjects(test *testing.T) {
 	call("POST", other+"/members", `{"email":"alice@example.test","role":"Admin"}`, 200)
 	session = alice
 	call("GET", usageURL, "", 403)
+	call("GET", callsURL, "", 403)
 	call("PUT", budgetURL, budgetBody, 403)
 	call("POST", accept, `{"version":2,"lastId":`+last+`,"kind":"RETURN","note":"无权退回"}`, 403)
 	call("POST", accept, `{"version":2,"lastId":`+last+`,"kind":"TEST","note":"只测了成功登录"}`, 201)
@@ -801,12 +965,29 @@ func TestPrivateProjects(test *testing.T) {
 	const reopen = `{"expectedVersion":9,"confirmState":"open"}`
 	call("POST", syncPath, reopen, 403)
 	test.Setenv("TRACEPLAN_GITHUB_ISSUES_TOKEN", "test-only")
+	test.Setenv("TRACEPLAN_GITHUB_PULLS_TOKEN", "test-pull-only")
 	fake := &fakeIssues{t: test, state: "closed", sec: 7}
 	original := router
 	router = routesWithTransport(tx, fake)
 	session = alice
+	filesURL := other + "/github/pulls/7/files"
+	call("GET", filesURL, "", 403)
+	call("GET", other+"/github/connection", "", 403)
+	if info := string(call("GET", path+"/github/connection", "", 200)); strings.Contains(info, "demo/test") {
+		test.Fatal("跨项目泄漏仓库")
+	}
 	call("POST", syncPath, reopen, 403)
 	session = bob
+	call("GET", other+"/github/pulls/777/files", "", 404)
+	call("GET", filesURL+"?page=2", "", 400)
+	call("GET", filesURL+"?page=2&head=old&base=base", "", 409)
+	call("GET", filesURL+"?page=2&head=sample-head&base=previous", "", 409)
+	if data := string(call("GET", filesURL, "", 200)); !strings.Contains(data, "export_test.go") || !strings.Contains(data, "sample-head") {
+		test.Fatal("文件差异不完整")
+	}
+	if info := string(call("GET", other+"/github/connection", "", 200)); !strings.Contains(info, "demo/test") || !strings.Contains(info, `"issueSync":true`) || strings.Contains(info, "test-only") || strings.Contains(info, "secret") {
+		test.Fatal("仓库配置未脱敏或状态错误")
+	}
 	call("POST", syncPath, reopen, 409)
 	call("POST", syncPath, `{"expectedVersion":9,"confirmState":"refresh"}`, 200)
 	verifyIssue("进行中", "closed", 10)
@@ -887,4 +1068,468 @@ func TestPrivateProjects(test *testing.T) {
 	call("GET", private+"/decisions", "", 404)
 	call("GET", other+"/acceptance", "", 404)
 	call("GET", other+"/analyses/"+report.ID, "", 404)
+	session = bob
+	addDraft := func(description string) string {
+		return decodeResult[project.Card](test, call("POST", other+"/requirements", fmt.Sprintf(`{"title":"批量提交","description":"%s"}`, description), 201)).ID
+	}
+	up := addDraft("展示导航栏")
+	down := addDraft("依赖 [" + up + "] 的导航")
+	batchPath := other + "/analyses/batch"
+	batchBody := fmt.Sprintf(`{"items":[{"code":"%s","expectedVersion":1},{"code":"%s","expectedVersion":1}]}`, down, up)
+	call("POST", batchPath, strings.Replace(batchBody, down, up, 1), 409)
+	batch := decodeResult[struct{ Reports []project.Report }](test, call("POST", batchPath, batchBody, 202))
+	retry := decodeResult[struct{ Reports []project.Report }](test, call("POST", batchPath, batchBody, 202))
+	if len(retry.Reports) != 2 || retry.Reports[0].ID != batch.Reports[0].ID {
+		test.Fatal("重试生成重复报告")
+	}
+	if len(batch.Reports) != 2 || len(batch.Reports[0].Prerequisites) != 1 || batch.Reports[0].Prerequisites[0] != "G-2" {
+		test.Fatal("分组依赖错误")
+	}
+	for range 2 {
+		if ok, err := analysis.ProcessNext(tx); err != nil || !ok {
+			test.Fatal("批量分析失败", err)
+		}
+	}
+	url1 := other + "/analyses/" + batch.Reports[0].ID
+	url2 := other + "/analyses/" + batch.Reports[1].ID
+	if body := string(call("POST", url1+"/peers", "{}", 200)); !strings.Contains(body, `"kind":"REFERENCE"`) || !strings.Contains(body, `"groupId":"G-2"`) {
+		test.Fatal("组间引用缺失", body)
+	}
+	const approveBody = `{"expectedVersion":1}`
+	if inbox := string(call("GET", "/inbox", "", 200)); !strings.Contains(inbox, `"kind":"DEPENDENCY"`) || !strings.Contains(inbox, "等待 G-2") {
+		test.Fatal("未将等待前置组的提案单独标明")
+	}
+	call("POST", url1+"/groups/G-1/approve", approveBody, 409)
+	call("POST", url2+"/groups/G-1/approve", approveBody, 404)
+	if err := tx.SavePoint("batch_return").Error; err != nil {
+		test.Fatal(err)
+	}
+	call("POST", url2+"/groups/G-2/reject", `{"expectedVersion":1,"reason":"补充入口"}`, 200)
+	call("PATCH", other+"/requirements/"+up, `{"expectedVersion":1,"description":"依赖 [`+down+`]"}`, 200)
+	call("POST", url2+"/recheck", `{"expectedVersion":2,"expectedBaseVersion":2,"useCurrentDraft":true}`, 409)
+	call("PATCH", other+"/requirements/"+up, `{"expectedVersion":2,"description":"补充导航入口"}`, 200)
+	resend := `{"expectedVersion":2,"expectedBaseVersion":3,"useCurrentDraft":true}`
+	resubmitted := decodeResult[struct{ AnalysisID string }](test, call("POST", url2+"/recheck", resend, 202))
+	replacement := decodeResult[project.Report](test, call("GET", other+"/analyses/"+resubmitted.AnalysisID, "", 200))
+	if replacement.GroupID != "G-2" || replacement.BatchID != batch.Reports[0].ID || replacement.Proposal != "补充导航入口" {
+		test.Fatal("退回后未采用最新草稿")
+	}
+	if err := tx.RollbackTo("batch_return").Error; err != nil {
+		test.Fatal(err)
+	}
+	r2 := call("POST", url2+"/groups/G-2/approve", approveBody, 200)
+	type receiptGroup struct{ GroupID, ReceiptID, Status string }
+	got := decodeResult[receiptGroup](test, r2)
+	if got.GroupID != "G-2" || got.Status != "APPLIED" || got != decodeResult[receiptGroup](test, call("POST", url2+"/groups/G-2/approve", approveBody, 200)) {
+		test.Fatal("分组回执错误")
+	}
+	call("POST", url1+"/groups/G-1/approve", approveBody, 409)
+	newID := decodeResult[struct{ AnalysisID string }](test, call("POST", url1+"/recheck", approveBody, 202)).AnalysisID
+	if ok, err := analysis.ProcessNext(tx); err != nil || !ok {
+		test.Fatal("下游复核失败", err)
+	}
+	call("POST", other+"/analyses/"+newID+"/groups/G-1/approve", approveBody, 200)
+	mixedDraft := addDraft("导航配置引用 [" + up + "]")
+	if body := string(call("POST", batchPath, strings.Replace(batchBody, down, mixedDraft, 1), 409)); !strings.Contains(body, "KEY_REUSED") {
+		test.Fatal("请求编号冲突未拦截")
+	}
+	batchKey = "batch-2"
+	mixed := fmt.Sprintf(`{"items":[{"code":"%s","expectedVersion":2,"proposedDescription":"导航栏增加用户菜单"},{"code":"%s","expectedVersion":1}]}`, up, mixedDraft)
+	call("POST", batchPath, strings.Replace(mixed, "导航栏增加用户菜单", "展示导航栏", 1), 409)
+	call("POST", batchPath, strings.Replace(mixed, "导航栏增加用户菜单", "["+mixedDraft+"]", 1), 409)
+	mixedReports := decodeResult[struct{ Reports []project.Report }](test, call("POST", batchPath, mixed, 202)).Reports
+	if len(mixedReports) != 2 || len(mixedReports[1].Prerequisites) != 1 || mixedReports[1].Prerequisites[0] != "G-1" {
+		test.Fatal("混合送审依赖错误")
+	}
+	for range 2 {
+		if ok, err := analysis.ProcessNext(tx); err != nil || !ok {
+			test.Fatal("混合分析失败", err)
+		}
+	}
+	call("POST", other+"/analyses/"+mixedReports[1].ID+"/groups/G-2/approve", approveBody, 409)
+	call("POST", other+"/analyses/"+mixedReports[0].ID+"/groups/G-1/approve", approveBody, 200)
+	if ok, err := analysis.ProcessNext(tx); err != nil || !ok {
+		test.Fatal("混合自动复核失败", err)
+	}
+	recheckedID := decodeResult[struct{ AnalysisID string }](test, call("POST", other+"/analyses/"+mixedReports[1].ID+"/recheck", approveBody, 202)).AnalysisID
+	afterMixed := decodeResult[project.Report](test, call("GET", other+"/analyses/"+recheckedID, "", 200))
+	if afterMixed.TriggeredBy != mixedReports[0].ID || afterMixed.Groups[0].ID != "G-2" || !strings.Contains(fmt.Sprint(afterMixed.Findings), "导航栏增加用户菜单") {
+		test.Fatal("下游未读到新发布的正文")
+	}
+	pausedID := decodeResult[struct{ AnalysisID string }](test, call("POST", other+"/requirements/"+mixedDraft+"/analyses", fmt.Sprintf(`{"expectedVersion":1,"proposedDescription":"导航配置引用 [%s]"}`, up), 202)).AnalysisID
+	if err := tx.Exec(`UPDATE app.analyses SET report=report||'{"attempts":2,"retryAt":"2099-01-01T00:00:00Z"}'::jsonb WHERE 'A-'||id=?`, pausedID).Error; err != nil {
+		test.Fatal(err)
+	}
+	if ok, err := analysis.ProcessNext(tx); err != nil || ok {
+		test.Fatal("提前重试", err)
+	}
+	if err := tx.Exec(`UPDATE app.analyses SET report=(report-'retryAt')||'{"attempts":3,"status":"RUNNING"}'::jsonb,claimed_at=now()-interval '1 minute' WHERE 'A-'||id=?`, pausedID).Error; err != nil {
+		test.Fatal(err)
+	}
+	if ok, err := analysis.ProcessNext(tx); err != nil || !ok {
+		test.Fatal("未处理失去心跳的任务", err)
+	}
+	pausedURL := other + "/analyses/" + pausedID
+	if item := decodeResult[project.Report](test, call("GET", pausedURL, "", 200)); item.Status != "PAUSED" || item.Attempts != 3 {
+		test.Fatal("超限没有暂停")
+	}
+	if !strings.Contains(string(call("GET", "/inbox", "", 200)), `"kind":"PAUSED"`) {
+		test.Fatal("暂停任务没有待办")
+	}
+	restarted := call("POST", pausedURL+"/recheck", approveBody, 202)
+	if strings.Contains(string(call("GET", "/inbox", "", 200)), `"kind":"PAUSED"`) {
+		test.Fatal("已恢复的任务仍有待办")
+	}
+	if string(restarted) != string(call("POST", pausedURL+"/recheck", approveBody, 202)) {
+		test.Fatal("重复恢复")
+	}
+	if ok, err := analysis.ProcessNext(tx); err != nil || !ok {
+		test.Fatal("无法恢复", err)
+	}
+	paidID := decodeResult[struct{ AnalysisID string }](test, call("POST", other+"/requirements/"+mixedDraft+"/analyses", fmt.Sprintf(`{"expectedVersion":1,"proposedDescription":"导航配置引用 [%s]"}`, up), 202)).AnalysisID
+	invocations := 0
+	model := &analysis.ProjectModel{ProjectID: projectUUID, Provider: "openai", Model: "test-only", CeilingMicros: 5000000, Invoke: func(context.Context, string, string, map[string]string, bool) ([]project.Finding, *workspace.Charge, error) {
+		invocations++
+		return []project.Finding{}, &workspace.Charge{Outcome: "OK", CostMicros: 100, DurationMS: 1}, nil
+	}}
+	if ok, err := analysis.ProcessNextWithModel(tx, model); !ok || err != nil || invocations != 0 {
+		test.Fatal("预算不足时不应调用", err)
+	}
+	paidURL := other + "/analyses/" + paidID
+	paused := decodeResult[project.Report](test, call("GET", paidURL, "", 200))
+	if paused.Status != "PAUSED" || paused.PauseReason != "BUDGET" || paused.Proposal != "导航配置引用 ["+up+"]" {
+		test.Fatalf("预算暂停错误 %+v", paused)
+	}
+	call("PUT", budgetURL, fmt.Sprintf(`{"month":"%s","limitCents":1000,"warnPercent":80,"expectedVersion":3}`, currentMonth), 200)
+	nextPaid := decodeResult[struct{ AnalysisID string }](test, call("POST", paidURL+"/recheck", approveBody, 202)).AnalysisID
+	if ok, err := analysis.ProcessNextWithModel(tx, model); !ok || err != nil || invocations != 1 {
+		test.Fatal("调整预算后未恢复", err)
+	}
+	if item := decodeResult[project.Report](test, call("GET", other+"/analyses/"+nextPaid, "", 200)); item.Status != "READY" || item.PreviousReport != paidID || item.Proposal != paused.Proposal {
+		test.Fatal("恢复后提案错误", item)
+	}
+	uncertainID := decodeResult[struct{ AnalysisID string }](test, call("POST", other+"/requirements/"+mixedDraft+"/analyses", fmt.Sprintf(`{"expectedVersion":1,"proposedDescription":"导航配置引用 [%s]"}`, up), 202)).AnalysisID
+	model.Invoke = func(context.Context, string, string, map[string]string, bool) ([]project.Finding, *workspace.Charge, error) {
+		return nil, nil, context.DeadlineExceeded
+	}
+	if ok, err := analysis.ProcessNextWithModel(tx, model); !ok || err != nil {
+		test.Fatal(err)
+	}
+	uncertainURL := other + "/analyses/" + uncertainID
+	if data := string(call("POST", uncertainURL+"/recheck", approveBody, 409)); !strings.Contains(data, "BILLING_PENDING") {
+		test.Fatal(data)
+	}
+	if err := workspace.Settle(billing, "analyze/"+uncertainID, &workspace.Charge{Outcome: "TIMEOUT", DurationMS: 123, CostMicros: 10}); err != nil {
+		test.Fatal(err)
+	}
+	call("POST", uncertainURL+"/recheck", approveBody, 202)
+	filteredCalls := usageURL + "/calls?month=" + currentMonth + "&report=" + uncertainID
+	call("GET", filteredCalls+"&task=invalid", "", 400)
+	call("GET", filteredCalls+"&outcome=OK&failed=true", "", 400)
+	if data := string(call("GET", filteredCalls+"&task=search", "", 200)); !strings.Contains(data, `"items":[]`) {
+		test.Fatal(data)
+	}
+	if calls := string(call("GET", filteredCalls+"&task=analyze&outcome=TIMEOUT", "", 200)); !strings.Contains(calls, `"attempt":1`) || !strings.Contains(calls, `"outcome":"TIMEOUT"`) {
+		test.Fatal(calls)
+	}
+	if ok, err := analysis.ProcessNext(tx); !ok || err != nil {
+		test.Fatal(err)
+	}
+	retirePath := other + "/requirements/" + up
+	call("POST", other+"/requirements/"+mixedDraft+"/analyses", `{"expectedVersion":1,"retireReason":"错误操作"}`, 400)
+	retireID := decodeResult[struct{ AnalysisID string }](test, call("POST", retirePath+"/analyses", `{"expectedVersion":3,"retireReason":"旧版导航已下线"}`, 202)).AnalysisID
+	if ok, err := analysis.ProcessNext(tx); !ok || err != nil {
+		test.Fatal(err)
+	}
+	beforeRetire := decodeResult[project.Project](test, call("GET", other, "", 200))
+	if !strings.Contains(string(call("GET", retirePath, "", 200)), "CONFIRMED") {
+		test.Fatal("审批前已废弃")
+	}
+	reviewPath := other + "/analyses/" + retireID + "/groups/G-1"
+	call("PUT", reviewPath+"/reviewer", `{"expectedVersion":1,"email":"unknown@example.test"}`, 409)
+	call("POST", other+"/members", `{"email":"alice@example.test","role":"Member"}`, 200)
+	call("PUT", reviewPath+"/reviewer", `{"expectedVersion":1,"email":"alice@example.test"}`, 409)
+	session = alice
+	call("PUT", reviewPath+"/reviewer", `{"expectedVersion":1,"email":"bob@example.test"}`, 403)
+	session = bob
+	call("POST", other+"/members", `{"email":"alice@example.test","role":"Admin"}`, 200)
+	call("PUT", reviewPath+"/reviewer", `{"expectedVersion":1,"email":"alice@example.test"}`, 200)
+	if strings.Contains(string(call("GET", "/inbox", "", 200)), `"id":"`+retireID+`"`) {
+		test.Fatal("待办仍在转交人列表中")
+	}
+	session = alice
+	call("PUT", reviewPath+"/reviewer", `{"expectedVersion":1,"email":""}`, 409)
+	if !strings.Contains(string(call("GET", "/inbox", "", 200)), "已指派给我") {
+		test.Fatal("未收到转交待办")
+	}
+	session = bob
+	call("POST", other+"/members", `{"email":"alice@example.test","role":"Member"}`, 200)
+	if !strings.Contains(string(call("GET", "/inbox", "", 200)), `"id":"`+retireID+`"`) {
+		test.Fatal("撤权未恢复共同处理")
+	}
+	restoredReview := decodeResult[project.Report](test, call("GET", other+"/analyses/"+retireID, "", 200))
+	if restoredReview.Reviewer != "" || restoredReview.Groups[0].Version != 3 || len(restoredReview.Assignments) != 2 {
+		test.Fatal("转交记录不完整")
+	}
+	call("POST", reviewPath+"/approve", approveBody, 409)
+	call("POST", reviewPath+"/approve", `{"expectedVersion":3}`, 200)
+	call("PUT", reviewPath+"/reviewer", `{"expectedVersion":2,"email":""}`, 409)
+	afterRetire := decodeResult[project.Project](test, call("GET", other, "", 200))
+	var indexCleared bool
+	if err := tx.Raw(`SELECT EXISTS(SELECT 1 FROM app.index_input WHERE project_id=? AND code=? AND version=4 AND current_version IS NULL AND description IS NULL)`, projectUUID, up).Scan(&indexCleared).Error; err != nil || !indexCleared {
+		test.Fatal("未发出废弃索引清理事件", err)
+	}
+	if item := decodeResult[project.Report](test, call("GET", other+"/analyses/"+nextPaid, "", 200)); item.Status != "STALE" {
+		test.Fatal("废弃后旧报告仍可审批")
+	}
+	if len(beforeRetire.Tasks) != len(afterRetire.Tasks) || !strings.Contains(string(call("GET", retirePath, "", 200)), "DEPRECATED") {
+		test.Fatal("废弃状态或任务错误")
+	}
+	if !strings.Contains(string(call("GET", retirePath+"?version=3", "", 200)), "CONFIRMED") {
+		test.Fatal("废弃丢失历史版本")
+	}
+	call("POST", retirePath+"/analyses", `{"expectedVersion":4,"proposedDescription":"重新启用"}`, 409)
+	if data := string(call("GET", other+"/search?q="+up, "", 200)); strings.Contains(data, "导航栏增加用户菜单") {
+		test.Fatal("废弃需求仍作为当前依据", data)
+	}
+	team := decodeResult[workspace.Team](test, call("POST", "/workspaces", `{"name":"测试空间"}`, 201))
+	membersURL := "/workspaces/" + team.Code + "/members"
+	policyURL := "/workspaces/" + team.Code + "/model-policy"
+	policyBody := `{"providers":["openai"],"personalKeys":true,"expectedVersion":1}`
+	teamProject := fmt.Sprintf(`{"name":"空间内私有项目","workspace":"%s"}`, team.Code)
+	session = alice
+	call("GET", membersURL, "", 404)
+	call("GET", policyURL, "", 404)
+	call("PUT", policyURL, policyBody, 409)
+	call("POST", "/projects", teamProject, 409)
+	session = bob
+	call("POST", membersURL, `{"email":"alice@example.test","role":"Admin","expectedVersion":1}`, 200)
+	call("POST", membersURL, `{"email":"alice@example.test","role":"Member","expectedVersion":1}`, 409)
+	session = alice
+	call("POST", membersURL, `{"email":"bob@example.test","role":"Member","expectedVersion":2}`, 403)
+	privateTeam := decodeResult[project.Summary](test, call("POST", "/projects", teamProject, 201))
+	if privateTeam.Workspace != team.Code {
+		test.Fatal("创建到了错误空间")
+	}
+	session = bob
+	call("GET", "/projects/"+privateTeam.Code, "", 404)
+	if strings.Contains(string(call("GET", "/projects", "", 200)), "空间内私有项目") {
+		test.Fatal("空间负责人看到私有项目")
+	}
+	session = alice
+	internal := decodeResult[project.Summary](test, call("POST", "/projects", strings.Replace(teamProject, `{"name"`, `{"internal":true,"name"`, 1), 201))
+	internalURL := "/projects/" + internal.Code
+	call("PUT", internalURL+"/model-usage/budget", fmt.Sprintf(`{"month":"%s","limitCents":200,"warnPercent":80,"expectedVersion":0}`, currentMonth), 200)
+	var internalID string
+	if err := tx.Raw("SELECT id FROM app.projects WHERE 'P-'||number=?", internal.Code).Scan(&internalID).Error; err != nil {
+		test.Fatal(err)
+	}
+	teamBilling := tx.WithContext(project.WithID(context.Background(), internalID))
+	probe := workspace.Reservation{RequestID: "policy-check", Provider: "openai", Model: "test-only", Payer: "PROJECT", Task: "analyze", CeilingMicros: 200}
+	if _, err := workspace.Reserve(teamBilling, probe); err != workspace.ErrPolicy {
+		test.Fatal(err)
+	}
+	call("PUT", policyURL, strings.Replace(policyBody, "openai", "unknown", 1), 400)
+	call("PUT", policyURL, policyBody, 200)
+	call("PUT", policyURL, policyBody, 409)
+	if data := string(call("GET", policyURL, "", 200)); !strings.Contains(data, `"providers":["openai"]`) {
+		test.Fatal(data)
+	}
+	probe.Payer = "PERSONAL"
+	grantsURL := "/workspaces/" + team.Code + "/key-grants"
+	type keyGrant struct {
+		KeyVersion, Revision int64
+		Active               bool
+	}
+	readGrant := func() keyGrant {
+		rows := decodeResult[[]keyGrant](test, call("GET", grantsURL, "", 200))
+		if len(rows) != 1 {
+			test.Fatal("个人授权列表错误")
+		}
+		return rows[0]
+	}
+	setGrant := func(item keyGrant, active bool, status int) {
+		call("PUT", grantsURL, fmt.Sprintf(`{"provider":"openai","policyVersion":2,"keyVersion":%d,"revision":%d,"active":%t}`, item.KeyVersion, item.Revision, active), status)
+	}
+	initialGrant := readGrant()
+	setGrant(initialGrant, true, 200)
+	setGrant(initialGrant, true, 409)
+	grantedKey := readGrant()
+	var aliceID string
+	if err := tx.Raw("SELECT id FROM app.users WHERE email='alice@example.test'").Scan(&aliceID).Error; err != nil {
+		test.Fatal(err)
+	}
+	checkKey := func(revision int64, want bool) {
+		used := false
+		err := workspace.WithPersonalKey(teamBilling, aliceID, "openai", revision, func(secret []byte) error {
+			used = string(secret) == "fake-test-key-5678"
+			return nil
+		})
+		if used != want || (want && err != nil) || (!want && err != workspace.ErrPolicy) {
+			test.Fatal("密钥授权检查失败", err)
+		}
+	}
+	checkKey(grantedKey.Revision, true)
+	if !grantedKey.Active {
+		test.Fatal("授权未生效")
+	}
+	session = bob
+	if string(call("GET", grantsURL, "", 200)) != "[]" {
+		test.Fatal("他人可见个人密钥授权")
+	}
+	session = alice
+	setGrant(grantedKey, false, 200)
+	checkKey(grantedKey.Revision, false)
+	if readGrant().Active {
+		test.Fatal("撤销未生效")
+	}
+	setGrant(readGrant(), true, 200)
+	call("PUT", "/model-keys", fmt.Sprintf(`{"provider":"openai","secret":"test-fake-key-9090","expectedVersion":%d}`, initialGrant.KeyVersion), 200)
+	if readGrant().Active {
+		test.Fatal("替换后仍在沿用旧授权")
+	}
+	setGrant(readGrant(), true, 200)
+	if _, err := workspace.Reserve(teamBilling, probe); err != workspace.ErrPolicy {
+		test.Fatal(err)
+	}
+	probe.Payer = "PROJECT"
+	if created, err := workspace.Reserve(teamBilling, probe); !created || err != nil {
+		test.Fatal(err)
+	}
+	call("PUT", policyURL, `{"providers":[],"personalKeys":false,"expectedVersion":2}`, 200)
+	if string(call("GET", grantsURL, "", 200)) != "[]" {
+		test.Fatal("策略收回后仍可使用个人密钥")
+	}
+	if data := string(call("GET", internalURL+"/model-usage?month="+currentMonth, "", 200)); !strings.Contains(data, `"policyVersion":2`) {
+		test.Fatal(data)
+	}
+	if err := workspace.Settle(teamBilling, probe.RequestID, &workspace.Charge{CostMicros: 100, DurationMS: 1, Outcome: "OK"}); err != nil {
+		test.Fatal(err)
+	}
+	if data := string(call("GET", internalURL+"/model-usage/calls?month="+currentMonth, "", 200)); !strings.Contains(data, `"policyVersion":2`) || !strings.Contains(data, `"provider":"openai"`) {
+		test.Fatal(data)
+	}
+	probe.RequestID = "blocked"
+	if _, err := workspace.Reserve(teamBilling, probe); err != workspace.ErrPolicy {
+		test.Fatal(err)
+	}
+	call("POST", internalURL+"/documents", `{"title":"团队手册","body":"公开内容","visibility":"PROJECT"}`, 201)
+	call("POST", internalURL+"/documents", `{"title":"私人手册","body":"不能泄漏","visibility":"PRIVATE"}`, 201)
+	session = bob
+	sharedProject := decodeResult[project.Project](test, call("GET", internalURL, "", 200))
+	if !sharedProject.Inherited || sharedProject.Role != "Viewer" || len(sharedProject.Documents) != 1 || sharedProject.Documents[0].Title != "团队手册" {
+		test.Fatal("内部可见范围错误")
+	}
+	call("POST", internalURL+"/requirements", `{"title":"越权","description":"越权"}`, 403)
+	call("GET", internalURL+"/members", "", 403)
+	call("PUT", internalURL+"/visibility", `{"expectedVersion":1,"internal":false}`, 403)
+	call("GET", internalURL+"/visibility/history", "", 403)
+	session = alice
+	call("PUT", internalURL+"/visibility", `{"expectedVersion":1,"internal":false}`, 200)
+	session = bob
+	call("GET", internalURL, "", 404)
+	session = alice
+	call("PUT", internalURL+"/visibility", `{"expectedVersion":1,"internal":true}`, 409)
+	call("PUT", internalURL+"/visibility", `{"expectedVersion":2,"internal":true}`, 200)
+	scopeHistory := decodeResult[struct {
+		Items []struct {
+			Version  int
+			Internal bool
+			Actor    string
+		}
+	}](test, call("GET", internalURL+"/visibility/history", "", 200))
+	if len(scopeHistory.Items) != 2 || scopeHistory.Items[0].Version != 3 || !scopeHistory.Items[0].Internal || scopeHistory.Items[1].Internal || scopeHistory.Items[0].Actor == "" {
+		test.Fatalf("unexpected visibility history: %+v", scopeHistory)
+	}
+	session = bob
+	call("GET", internalURL, "", 200)
+	session = alice
+	call("POST", internalURL+"/members", `{"email":"bob@example.test","role":"Member"}`, 200)
+	scopedDoc := decodeResult[struct{ ID int64 }](test, call("POST", internalURL+"/documents", `{"title":"限定资料","body":"私人正文","visibility":"SELECTED","readers":["bob@example.test"]}`, 201))
+	scopedURL := fmt.Sprintf("%s/documents/%d", internalURL, scopedDoc.ID)
+	call("POST", scopedURL+"/comments", annotation, 201)
+	call("PATCH", scopedURL, `{"expectedVersion":1,"title":"公开资料","body":"当前可见","visibility":"PROJECT"}`, 200)
+	session = bob
+	call("PUT", internalURL+"/interview", `{"version":0,"goal":"团队内个人草稿"}`, 200)
+	call("POST", internalURL+"/interview/discussions", `{"version":1}`, 200)
+	call("PUT", internalURL+"/interview", `{"version":2,"goal":"个人补充"}`, 200)
+	ref := fmt.Sprintf(`{"question":"历史私人问题","audience":"personal","sources":[{"code":"DOC-%d","version":1}]}`, sharedProject.Documents[0].ID)
+	call("POST", internalURL+"/conversations", ref, 201)
+	session = alice
+	call("POST", internalURL+"/members", `{"email":"bob@example.test","role":"Viewer"}`, 200)
+	session = bob
+	if item := decodeResult[project.Project](test, call("GET", internalURL, "", 200)); item.Inherited || item.Role != "Viewer" {
+		test.Fatal("显式查看者标识错误")
+	}
+	if !strings.Contains(string(call("GET", scopedURL+"/comments?version=1", "", 200)), "私人批注") {
+		test.Fatal("缺少原指定读者的批注")
+	}
+	if data := string(call("GET", scopedURL+"/export?version=1", "", 200)); !strings.Contains(data, "私人正文") || strings.Contains(data, "私人批注") {
+		test.Fatal("历史导出内容错误")
+	}
+	session = alice
+	call("POST", internalURL+"/members", `{"email":"bob@example.test","role":"Remove"}`, 200)
+	session = bob
+	if item := decodeResult[project.Project](test, call("GET", internalURL, "", 200)); !item.Inherited || item.Role != "Viewer" {
+		test.Fatal("继承查看者标识错误")
+	}
+	if history := string(call("GET", scopedURL+"/versions", "", 200)); strings.Contains(history, "私人正文") || !strings.Contains(history, "当前可见") {
+		test.Fatal("继承查看者读到了受限版本")
+	}
+	if string(call("GET", scopedURL+"/comments?version=1", "", 200)) != "[]" {
+		test.Fatal("继承查看者读到了受限批注")
+	}
+	call("GET", scopedURL+"/export?version=1", "", 404)
+	call("GET", scopedURL+"/export?version=1&version=2", "", 400)
+	call("GET", scopedURL+"/export?version=2", "", 200)
+	if strings.Contains(string(call("GET", internalURL+"/interview", "", 200)), "个人补充") || string(call("GET", internalURL+"/interview/discussions", "", 200)) != "[]" || string(call("GET", internalURL+"/conversations?audience=personal", "", 200)) != "[]" {
+		test.Fatal("继承只读访问暴露了原项目成员的私人记录")
+	}
+	teamOfBob := decodeResult[project.Summary](test, call("POST", "/projects", fmt.Sprintf(`{"workspace":"%s","internal":true,"name":"共享项目"}`, team.Code), 201))
+	transferURL := "/projects/" + privateTeam.Code
+	session = alice
+	call("PUT", transferURL+"/owner", `{"email":"bob@example.test","expectedVersion":1}`, 409)
+	call("POST", transferURL+"/members", `{"email":"bob@example.test","role":"Member","expectedVersion":1}`, 200)
+	call("PUT", transferURL+"/owner", `{"email":"bob@example.test","expectedVersion":1}`, 409)
+	call("PUT", transferURL+"/owner", `{"email":"bob@example.test","expectedVersion":2}`, 200)
+	call("GET", transferURL+"/members", "", 403)
+	call("PUT", transferURL+"/owner", `{"email":"bob@example.test","expectedVersion":4}`, 403)
+	session = bob
+	if events := string(call("GET", transferURL+"/members/history", "", 200)); !strings.Contains(events, `"newRole":"Owner"`) || !strings.Contains(events, `"newRole":"Admin"`) {
+		test.Fatal("转交记录不完整")
+	}
+	session = alice
+	call("GET", "/projects/"+teamOfBob.Code, "", 200)
+	session = bob
+	unmanagedURL := "/workspaces/" + team.Code + "/unmanaged"
+	orphan := decodeResult[project.Summary](test, call("POST", "/projects", teamProject, 201))
+	recoverBody := fmt.Sprintf(`{"code":"%s","email":"alice@example.test","expectedVersion":1}`, orphan.Code)
+	call("PUT", unmanagedURL, recoverBody, 409)
+	// 在回滚事务中模拟历史项目只剩管理员及管理角色全部缺失。
+	for _, role := range []string{"Admin", "Member"} {
+		if err := tx.Exec(`UPDATE app.project_members SET role=? WHERE project_id=(SELECT id FROM app.projects WHERE 'P-'||number=?)`, role, orphan.Code).Error; err != nil {
+			test.Fatal(err)
+		}
+		if role == "Admin" {
+			call("PUT", unmanagedURL, recoverBody, 409)
+		}
+	}
+	if data := string(call("GET", unmanagedURL, "", 200)); !strings.Contains(data, orphan.Code) || strings.Contains(data, "私有项目") {
+		test.Fatal(data)
+	}
+	session = alice
+	call("PUT", unmanagedURL, recoverBody, 404)
+	session = bob
+	call("PUT", unmanagedURL, recoverBody, 200)
+	call("PUT", unmanagedURL, recoverBody, 409)
+	session = alice
+	if events := string(call("GET", "/projects/"+orphan.Code+"/members/history", "", 200)); !strings.Contains(events, `"actor":"bob@example.test"`) {
+		test.Fatal(events)
+	}
+	session = bob
+	call("POST", membersURL, `{"email":"alice@example.test","role":"Remove","expectedVersion":2}`, 200)
+	call("PUT", transferURL+"/owner", `{"email":"alice@example.test","expectedVersion":4}`, 409)
+	session = alice
+	call("GET", "/projects/"+teamOfBob.Code, "", 404)
+	call("GET", internalURL, "", 200)
 }

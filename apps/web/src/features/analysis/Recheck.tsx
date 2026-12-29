@@ -17,11 +17,15 @@ export default function Recheck({ report }: { report: Report }) {
   );
   const current = project.requirements[report.requirementId];
   const changed = current && current.version !== report.baseVersion;
+  const resubmit = !!report.batchId && current?.status === "DRAFT" && changed;
   const retryable =
-    ["FAILED", "STALE"].includes(report.status) &&
+    (["FAILED", "STALE", "PAUSED"].includes(report.status) ||
+      (resubmit && report.status === "REJECTED")) &&
     current &&
     (!changed ||
-      (current.status === "CONFIRMED" &&
+      resubmit ||
+      (!report.batchId &&
+        current.status === "CONFIRMED" &&
         current.description !== report.proposedDescription)) &&
     project.role !== "Viewer";
   // 引用版本变化与风险变化分开核对。不能把旧问题的人工决定自动带到新报告。
@@ -42,6 +46,11 @@ export default function Recheck({ report }: { report: Report }) {
           <Link href={`${base}/analyses/${previous.id}`}>
             原报告 · {previous.id}
           </Link>
+          {report.triggeredBy && (
+            <Link href={`${base}/analyses/${report.triggeredBy}`}>
+              同批报告 {report.triggeredBy} 发布后自动复核
+            </Link>
+          )}
           {previous.baseVersion !== report.baseVersion && (
             <p>
               目标需求 {report.requirementId} · v{previous.baseVersion} → v
@@ -133,7 +142,11 @@ export default function Recheck({ report }: { report: Report }) {
                 </summary>
                 <p>当前正文 · {current.description}</p>
                 <p>原提案 · {report.proposedDescription}</p>
-                <p>复核使用以上原提案。需要修改时，请从左侧提交分析。</p>
+                <p>
+                  {resubmit
+                    ? "按最新草稿重新分析，保留原组编号并重新核对前置依赖。"
+                    : "复核使用以上原提案。需要修改时，请从左侧提交分析。"}
+                </p>
               </details>
             )}
             <button
@@ -146,6 +159,7 @@ export default function Recheck({ report }: { report: Report }) {
                     {
                       expectedVersion: report.version,
                       expectedBaseVersion: current.version,
+                      useCurrentDraft: !!resubmit,
                     },
                   ),
                 );
@@ -153,9 +167,13 @@ export default function Recheck({ report }: { report: Report }) {
                   router.push(`${base}/analyses/${result.analysisId}`);
               }}
             >
-              {changed
-                ? `确认以 v${current.version} 复核原提案`
-                : "按原提案重新分析"}
+              {resubmit
+                ? `将 v${current.version} 重新提交至 ${report.groupId}`
+                : changed
+                  ? `确认以 v${current.version} 复核原提案`
+                  : report.status === "PAUSED"
+                    ? "恢复分析"
+                    : "按原提案重新分析"}
             </button>
           </div>
         )

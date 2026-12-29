@@ -1,7 +1,7 @@
 "use client";
 
 import { usePathname } from "next/navigation";
-import { createContext, useContext, useEffect, useState } from "react";
+import { createContext, useContext, useEffect, useRef, useState } from "react";
 import { useAnalysisProgress } from "@/hooks/useAnalysisProgress";
 import { request } from "@/lib/api/client";
 import type { Project } from "@/types/api";
@@ -32,25 +32,34 @@ export default function ProjectLayout({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const path = usePathname();
-  useAnalysisProgress(busy ? undefined : project, setProject, setError);
+  const latest = useRef(0);
+  useAnalysisProgress(busy ? undefined : project, setProject, setError, latest);
   useEffect(() => {
+    if (!path) return;
     setError("");
     let active = true;
-    const refresh = () =>
+    const refresh = () => {
+      const serial = ++latest.current;
       request<Project>()
         .then((data) => {
-          if (active) setProject(data);
+          if (active && serial === latest.current) setProject(data);
         })
         .catch((error) => {
-          if (active) {
+          if (active && serial === latest.current) {
             setProject(undefined);
             setError(error.message);
           }
         });
+    };
+    const visible = () => {
+      if (!document.hidden) refresh();
+    };
     refresh();
+    document.addEventListener("visibilitychange", visible);
     window.addEventListener("focus", refresh);
     return () => {
       active = false;
+      document.removeEventListener("visibilitychange", visible);
       window.removeEventListener("focus", refresh);
     };
   }, [path]);
@@ -64,9 +73,13 @@ export default function ProjectLayout({
     } catch (error) {
       setError((error as Error).message);
     } finally {
+      const serial = ++latest.current;
       await request<Project>()
-        .then(setProject)
+        .then((data) => {
+          if (serial === latest.current) setProject(data);
+        })
         .catch((error) => {
+          if (serial !== latest.current) return;
           setProject(undefined);
           setError(error.message);
         });
@@ -79,7 +92,9 @@ export default function ProjectLayout({
         {error || "正在加载项目…"}{" "}
         {error && (
           <>
-            <button onClick={() => location.reload()}>重试</button>
+            <button type="button" onClick={() => location.reload()}>
+              重试
+            </button>
             <a href="/projects">我的项目</a>
           </>
         )}

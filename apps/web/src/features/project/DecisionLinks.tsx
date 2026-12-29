@@ -22,7 +22,7 @@ export default function DecisionLinks({ card }: { card: Card }) {
       )}
       {approval && (
         <Link href={`${base}/decisions#${approval.id}`}>
-          v{card.version} 发布依据
+          v{card.version} {approval.retireReason ? "废弃依据" : "发布依据"}
         </Link>
       )}
     </>

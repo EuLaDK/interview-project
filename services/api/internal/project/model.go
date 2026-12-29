@@ -1,6 +1,9 @@
 package project
 
-import "encoding/json"
+import (
+	"encoding/json"
+	"time"
+)
 
 type Card struct {
 	Delivery    string   `json:"delivery,omitempty"`
@@ -50,7 +53,23 @@ type Revalidation struct {
 	Version int    `json:"version"`
 }
 
+type Assignment struct {
+	By string    `json:"by"`
+	To string    `json:"to"`
+	At time.Time `json:"at"`
+}
+
 type Report struct {
+	Reviewer          string         `json:"reviewer,omitempty"`
+	Assignments       []Assignment   `json:"assignments,omitempty"`
+	RetireReason      string         `json:"retireReason,omitempty"`
+	PauseReason       string         `json:"pauseReason,omitempty"`
+	Attempts          int            `json:"attempts,omitempty"`
+	RetryAt           *time.Time     `json:"retryAt,omitempty"`
+	TriggeredBy       string         `json:"triggeredBy,omitempty"`
+	BatchID           string         `json:"batchId,omitempty"`
+	GroupID           string         `json:"groupId,omitempty"`
+	Prerequisites     []string       `json:"prerequisites,omitempty"`
 	Revalidations     []Revalidation `json:"revalidations,omitempty"`
 	CheckedRevision   int64          `json:"checkedRevision,omitempty"`
 	SubmittedBy       string         `json:"submittedBy,omitempty"`
@@ -107,18 +126,22 @@ type Document struct {
 }
 
 type Project struct {
-	Name          string          `json:"name"`
-	Workspace     string          `json:"workspace"`
-	WorkspaceName string          `json:"workspaceName"`
-	Documents     []Document      `json:"documents"`
-	Email         string          `json:"email"`
-	Role          string          `json:"role"`
-	Cards         map[string]Card `json:"requirements"`
-	History       []Card          `json:"history"`
-	Reports       []*Report       `json:"reports"`
-	Tasks         []Task          `json:"tasks"`
-	Members       []string        `json:"members"`
-	DecisionCodes []string        `json:"decisionCodes"`
+	Internal          bool            `json:"internal"`
+	TeamMember        bool            `json:"teamMember"`
+	Inherited         bool            `json:"inherited"`
+	VisibilityVersion int64           `json:"visibilityVersion"`
+	Name              string          `json:"name"`
+	Workspace         string          `json:"workspace"`
+	WorkspaceName     string          `json:"workspaceName"`
+	Documents         []Document      `json:"documents"`
+	Email             string          `json:"email"`
+	Role              string          `json:"role"`
+	Cards             map[string]Card `json:"requirements"`
+	History           []Card          `json:"history"`
+	Reports           []*Report       `json:"reports"`
+	Tasks             []Task          `json:"tasks"`
+	Members           []string        `json:"members"`
+	DecisionCodes     []string        `json:"decisionCodes"`
 }
 
 // 只用于识别预置的邀请示例、首次认领和测试夹具。

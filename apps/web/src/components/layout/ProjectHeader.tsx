@@ -20,7 +20,12 @@ export default function ProjectHeader() {
           base,
           project.email,
           project.role,
+          project.inherited,
           project.documents.map((d) => [d.id, d.version]),
+          Object.values(project.requirements).map((card) => [
+            card.id,
+            card.version,
+          ]),
         ])}
       />
     </header>

@@ -29,7 +29,7 @@ func Register(api *gin.RouterGroup, db *gorm.DB) {
 		var receipt json.RawMessage
 		err := db.WithContext(ctx.Request.Context()).Transaction(func(tx *gorm.DB) error {
 			var err error
-			receipt, err = Decide(tx, ctx.Param("report"), key, input.ExpectedVersion, ctx.GetString("userID"), input.Reason)
+			receipt, err = Decide(tx, ctx.Param("report"), ctx.Param("group"), key, input.ExpectedVersion, ctx.GetString("userID"), input.Reason)
 			return err
 		})
 		switch err {
@@ -49,6 +49,6 @@ func Register(api *gin.RouterGroup, db *gorm.DB) {
 			httpapi.DatabaseError(ctx, err)
 		}
 	}
-	api.POST("/analyses/:report/groups/G-1/approve", func(ctx *gin.Context) { decide(ctx, false) })
-	api.POST("/analyses/:report/groups/G-1/reject", func(ctx *gin.Context) { decide(ctx, true) })
+	api.POST("/analyses/:report/groups/:group/approve", func(ctx *gin.Context) { decide(ctx, false) })
+	api.POST("/analyses/:report/groups/:group/reject", func(ctx *gin.Context) { decide(ctx, true) })
 }
