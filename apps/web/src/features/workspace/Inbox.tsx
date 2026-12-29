@@ -6,6 +6,7 @@ const categories = {
   WAITING: "待我决策",
   READY: "待我审批",
   CI: "CI 失败",
+  MERGE: "合并待验收",
 };
 type Item = {
   workspace: string;
@@ -68,8 +69,8 @@ export default function Inbox() {
         const path =
           kind === "TASK"
             ? `/tasks#task-${item.id}`
-            : kind === "CI"
-              ? `/acceptance?source=${encodeURIComponent(item.source)}#criterion-${item.criterion}`
+            : kind === "CI" || kind === "MERGE"
+              ? `/acceptance?source=${encodeURIComponent(item.source)}#evidence-${item.id}`
               : `/analyses/${item.id}`;
         return (
           <a

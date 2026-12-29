@@ -1,3 +1,4 @@
+import { useState } from "react";
 import { useProject } from "@/components/layout/ProjectLayout";
 import { request } from "@/lib/api/client";
 import type { Task } from "@/types/api";
@@ -5,10 +6,11 @@ import ScheduleFields from "./ScheduleFields";
 
 export const stages = ["待处理", "进行中", "已完成"];
 
-export function saveTask(task: Task) {
+export function saveTask(task: Task, expectedSourceVersion?: number) {
   const { id, version, title, code, assignee, dueDate, status, priority } =
     task;
   const body = {
+    issueUrl: task.issueUrl,
     iteration: task.iteration,
     targetRelease: task.targetRelease,
     dependsOn: task.dependsOn,
@@ -19,6 +21,7 @@ export function saveTask(task: Task) {
     status,
     priority,
     expectedVersion: version,
+    expectedSourceVersion,
   };
   return request<{ id: number }>(
     id ? `/tasks/${id}` : "/tasks",
@@ -35,6 +38,13 @@ export default function TaskEditor({
   close: () => void;
 }) {
   const { project, run, busy } = useProject();
+  const [source, setSource] = useState({
+    code: task.code,
+    version: task.sourceVersion,
+  });
+  const linked = project.requirements[source.code];
+  const changed = !!linked && linked.version !== source.version;
+  const binding = !!source.code && task.code !== source.code;
   return (
     <section>
       <h2>{task.id ? `编辑任务 T-${task.id}` : "新建任务"}</h2>
@@ -44,11 +54,14 @@ export default function TaskEditor({
           const data = new FormData(event.currentTarget);
           const values = Object.fromEntries(data);
           const saved = await run(() =>
-            saveTask({
-              ...task,
-              ...values,
-              dependsOn: data.getAll("dependsOn").map(Number),
-            }),
+            saveTask(
+              {
+                ...task,
+                ...values,
+                dependsOn: data.getAll("dependsOn").map(Number),
+              },
+              binding ? source.version : undefined,
+            ),
           );
           if (saved) close();
         }}
@@ -95,14 +108,59 @@ export default function TaskEditor({
         </label>
         <label>
           来源需求
-          <select name="code" defaultValue={task.code}>
+          <select
+            name="code"
+            value={source.code}
+            onChange={(event) => {
+              const code = event.target.value;
+              setSource({
+                code,
+                version:
+                  code === task.code
+                    ? task.sourceVersion
+                    : (project.requirements[code]?.version ?? 0),
+              });
+            }}
+          >
             <option value="">不关联</option>
             {Object.values(project.requirements).map((card) => (
               <option key={card.id} value={card.id}>
-                {card.id} · {card.title}
+                {card.id} v
+                {card.id === source.code ? source.version : card.version} ·{" "}
+                {card.title}
               </option>
             ))}
           </select>
+        </label>
+        {changed && linked && (
+          <div className="UNCERTAIN">
+            <p>
+              所选来源为 v{source.version}，当前 v{linked.version} ·{" "}
+              {linked.description}
+            </p>
+            {binding ? (
+              <button
+                type="button"
+                onClick={() =>
+                  setSource({ code: linked.id, version: linked.version })
+                }
+              >
+                确认关联 v{linked.version}
+              </button>
+            ) : (
+              <p>修改任务保留原来源版本。</p>
+            )}
+          </div>
+        )}
+        <label>
+          GitHub Issue 地址
+          <input
+            name="issueUrl"
+            type="url"
+            placeholder="https://github.com/owner/repo/issues/123"
+            defaultValue={task.issueUrl ?? ""}
+          />
+          <small>留空解除关联。仅已配置 Webhook 的仓库可同步完成状态。</small>
         </label>
         <ScheduleFields task={task} />
         <fieldset>
@@ -123,7 +181,11 @@ export default function TaskEditor({
           <small>全部前置任务完成后才能开始或完成此任务。</small>
         </fieldset>
         <div className="row">
-          <button type="submit" className="primary" disabled={busy}>
+          <button
+            type="submit"
+            className="primary"
+            disabled={busy || (binding && changed)}
+          >
             {task.id ? "保存修改" : "创建任务"}
           </button>
           <button type="button" onClick={close}>

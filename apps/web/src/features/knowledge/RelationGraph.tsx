@@ -162,6 +162,11 @@ function VersionGraph({
             ? "虚线标记待复核或拟变动的关联，审批前不会写入正式关系。"
             : "箭头从引用方指向依据。点击节点或连线查看证据。"}
       </p>
+      {preview && (
+        <Link href={`${base}/analyses/${preview.id}`}>
+          返回分析报告 · {preview.id}
+        </Link>
+      )}
       {items.length > 0 ? (
         <GraphCanvas
           key={preview?.id || "saved"}

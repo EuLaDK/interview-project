@@ -2,6 +2,9 @@ import { type NodeViewProps, NodeViewWrapper } from "@tiptap/react";
 import Link from "next/link";
 import { createContext, useContext } from "react";
 import { useProject } from "@/components/layout/ProjectLayout";
+import DecisionLinks from "@/features/project/DecisionLinks";
+import { deliveryLabel } from "@/features/requirements/types";
+import InlineDraft from "./InlineDraft";
 
 // undefined 表示正文实时引用。历史页传入空表时，表示旧快照没有留下可靠版本号。
 export const SnapshotContext = createContext<
@@ -39,22 +42,35 @@ export default function RequirementNodeView({
               {id} · {card.title}
             </b>
             <small className="push">
-              v{card.version} · {card.status === "DRAFT" ? "草稿" : "已确认"}
+              v{card.version} ·{" "}
+              {snapshot
+                ? card.status === "DRAFT"
+                  ? "草稿"
+                  : "已确认"
+                : deliveryLabel(card)}
             </small>
           </div>
           <p>{card.description}</p>
-          {Array.from(new Set(card.acceptanceCriteria)).map((text) => (
-            <p key={text}>✓ {text}</p>
+          {card.acceptanceCriteria.map((text, index) => (
+            // biome-ignore lint/suspicious/noArrayIndexKey: 同一需求版本内按标准编号关联验收证据。
+            <p key={index}>
+              验收标准 {index + 1} · {text}
+            </p>
           ))}
           <div className="filters">
             <Link href={`${detail}?version=${card.version}`}>查看该版</Link>
+            {!snapshot &&
+              !editor.isEditable &&
+              card.delivery &&
+              card.acceptanceCriteria.length > 0 && (
+                <Link href={`${base}/acceptance?source=${id}/${card.version}`}>
+                  验收进度 {card.passed ?? 0}/{card.acceptanceCriteria.length}
+                </Link>
+              )}
+            {!editor.isEditable && <DecisionLinks card={card} />}
             {!snapshot && !editor.isEditable && (
               <>
-                <Link href={detail}>
-                  {card.status === "DRAFT" && project.role !== "Viewer"
-                    ? "编辑草稿"
-                    : "需求历史"}
-                </Link>
+                <Link href={detail}>需求历史</Link>
                 {card.status === "CONFIRMED" && project.role !== "Viewer" && (
                   <Link href={`${base}/analyses/new?target=${id}`}>
                     提出变更
@@ -71,6 +87,9 @@ export default function RequirementNodeView({
               </button>
             )}
           </div>
+          {!snapshot && !editor.isEditable && (
+            <InlineDraft key={id} card={card} />
+          )}
         </article>
       ) : (
         <p>

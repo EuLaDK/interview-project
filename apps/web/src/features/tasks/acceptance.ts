@@ -1,4 +1,5 @@
 export const evidenceLabels = {
+  MERGE: "PR 已合并",
   TEST: "测试记录",
   CODE: "代码依据",
   CI: "CI 状态",
@@ -8,6 +9,7 @@ export const evidenceLabels = {
 };
 
 export type AcceptanceEvent = {
+  checkKey?: string;
   pullUrl: string;
   outcome: "" | "SUCCESS" | "FAILURE" | "UNKNOWN";
   id: number;
@@ -33,6 +35,10 @@ export function result(events: AcceptanceEvent[]) {
     )
   )
     return "存在失败记录，需人工判断";
+  const decision = events.find((entry) =>
+    ["MERGE", "PASS", "RETURN"].includes(entry.kind),
+  );
+  if (decision?.kind === "MERGE") return "PR 已合并 · 待验收";
   const item = events.find((entry) => entry.kind !== "CI");
   if (item?.kind === "TEST") return "测试记录待核对";
   if (item?.kind === "MANUAL") return "人工验证待核对";
@@ -52,10 +58,11 @@ export function summarize(events: AcceptanceEvent[]) {
   const groups = new Map<string, Map<string, AcceptanceEvent>>();
   for (const item of events) {
     if (item.kind === "RETURN") break;
-    if (item.kind === "PASS") continue;
+    if (item.kind === "PASS" || item.kind === "MERGE") continue;
     const group =
       groups.get(item.pullUrl) ?? new Map<string, AcceptanceEvent>();
-    if (!group.has(item.kind)) group.set(item.kind, item);
+    const key = item.checkKey ? `CI:${item.checkKey}` : item.kind;
+    if (!group.has(key)) group.set(key, item);
     groups.set(item.pullUrl, group);
   }
   return Array.from(groups, ([url, entries]) => ({

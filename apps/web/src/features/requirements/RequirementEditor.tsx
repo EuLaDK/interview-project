@@ -4,8 +4,9 @@ import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { useEffect, useState } from "react";
 import { useProject } from "@/components/layout/ProjectLayout";
+import DecisionLinks from "@/features/project/DecisionLinks";
 import { getRequirement, saveDraft } from "./api";
-import type { Card } from "./types";
+import { type Card, deliveryLabel } from "./types";
 
 const blank: Card = {
   id: "",
@@ -17,26 +18,53 @@ const blank: Card = {
 };
 
 export default function RequirementEditor({ id }: { id: string }) {
+  const versions = useSearchParams().getAll("version");
+  if (versions.length > 1) return <p role="alert">请只指定一个需求版本。</p>;
+  const version = versions[0] ?? null;
+  return (
+    <RequirementView
+      key={JSON.stringify([id, version])}
+      id={id}
+      version={version}
+    />
+  );
+}
+
+function RequirementView({
+  id,
+  version,
+}: {
+  id: string;
+  version: string | null;
+}) {
   const { base, project, run, busy } = useProject();
   const { history } = project;
   const router = useRouter();
-  const version = useSearchParams().get("version");
   const latest = project.requirements[id];
   const [editing, setEditing] = useState<Card | undefined>(
     id === "new" ? blank : undefined,
   );
   const [error, setError] = useState("");
   useEffect(() => {
-    if (id !== "new")
-      getRequirement(id)
-        .then(setEditing)
-        .catch((error) => setError(error.message));
-  }, [id]);
+    if (id === "new") return;
+    let active = true;
+    getRequirement(id, version)
+      .then((card) => {
+        if (active) setEditing(card);
+      })
+      .catch((error) => {
+        if (active) setError(error.message);
+      });
+    return () => {
+      active = false;
+    };
+  }, [id, version]);
   if (!editing) return <p>{error || "正在读取需求…"}</p>;
-  if (version) {
-    const record = [editing, ...history].find(
-      (card) => card.id === id && card.version === Number(version),
-    );
+  if (version !== null) {
+    const record =
+      editing.id === id && editing.version === Number(version)
+        ? editing
+        : undefined;
     return (
       <section>
         <Link href={base + "/requirements/" + id}>返回当前需求</Link>
@@ -46,8 +74,10 @@ export default function RequirementEditor({ id }: { id: string }) {
               {record.title} · {id} v{version}
             </h2>
             <p>{record.description}</p>
+            <DecisionLinks card={record} />
             {record.acceptanceCriteria.map((text, index) => (
-              <p key={index}>✓ {text}</p>
+              // biome-ignore lint/suspicious/noArrayIndexKey: 版本内的验收标准按编号保存，允许相同文本。
+              <p key={index}>验收标准 · {text}</p>
             ))}
           </>
         ) : (
@@ -121,19 +151,32 @@ export default function RequirementEditor({ id }: { id: string }) {
               </button>
             </article>
           )}
-          <button className="primary" disabled={busy}>
+          <button type="submit" className="primary" disabled={busy}>
             保存草稿
           </button>
         </form>
       ) : (
         <>
           <h2>{editing.title}</h2>
+          {editing.delivery && (
+            <p>
+              {deliveryLabel(editing)} ·{" "}
+              <Link
+                href={`${base}/acceptance?source=${editing.id}/${editing.version}`}
+              >
+                查看验收记录（{editing.passed ?? 0}/
+                {editing.acceptanceCriteria.length}）
+              </Link>
+            </p>
+          )}
           <p>{editing.description}</p>
           {editing.acceptanceCriteria.map((text, index) => (
+            // biome-ignore lint/suspicious/noArrayIndexKey: 版本内的验收标准按编号保存，允许相同文本。
             <p key={index}>验收标准 · {text}</p>
           ))}
         </>
       )}
+      {editing.id && <DecisionLinks card={editing} />}
       {editing.id && (
         <Link href={`${base}/graph?code=${editing.id}`}>查看知识图谱</Link>
       )}

@@ -13,7 +13,10 @@ var errRecheck = errors.New("目标需求已变化或报告不能复核，请核
 
 func registerRecheck(api *gin.RouterGroup, db *gorm.DB) {
 	api.POST("/analyses/:report/recheck", func(c *gin.Context) {
-		input, ok := httpapi.Bind[struct{ ExpectedVersion int }](c)
+		input, ok := httpapi.Bind[struct {
+			ExpectedVersion     int
+			ExpectedBaseVersion *int
+		}](c)
 		if !ok {
 			return
 		}
@@ -24,6 +27,9 @@ func registerRecheck(api *gin.RouterGroup, db *gorm.DB) {
 			if err := tx.Exec("SELECT id FROM app.projects WHERE id=? FOR UPDATE", pid).Error; err != nil {
 				return err
 			}
+			if err := lockMember(tx, c, false); err != nil || c.IsAborted() {
+				return err
+			}
 			previous, err := Find(tx, c.Param("report"), true)
 			if err != nil {
 				return err
@@ -31,25 +37,46 @@ func registerRecheck(api *gin.RouterGroup, db *gorm.DB) {
 			if previous.Version != input.ExpectedVersion || (previous.Status != "STALE" && previous.Status != "FAILED") {
 				return errRecheck
 			}
-			if err := tx.Raw("SELECT 'A-'||id::text FROM app.analyses WHERE project_id=? AND report->>'previousReport'=? LIMIT 1", pid, previous.ID).Scan(&id).Error; err != nil || id != "" {
+			base := previous.Base
+			if input.ExpectedBaseVersion != nil {
+				base = *input.ExpectedBaseVersion
+			}
+			var successor struct {
+				ID   string
+				Base int
+			}
+			if err := tx.Raw("SELECT 'A-'||id::text AS id,(report->>'baseVersion')::int AS base FROM app.analyses WHERE project_id=? AND report->>'previousReport'=? LIMIT 1", pid, previous.ID).Scan(&successor).Error; err != nil {
 				return err
 			}
-			var version int
-			if err := tx.Raw("SELECT version FROM app.requirements WHERE project_id=? AND code=?", pid, previous.Requirement).Scan(&version).Error; err != nil {
+			if successor.ID != "" {
+				if successor.Base != base {
+					return errRecheck
+				}
+				id = successor.ID
+				return nil
+			}
+			var card struct {
+				Version             int
+				Status, Description string
+			}
+			if err := tx.Raw("SELECT version,status,description FROM app.requirements WHERE project_id=? AND code=? FOR SHARE", pid, previous.Requirement).Scan(&card).Error; err != nil {
 				return err
 			}
-			if version != previous.Base {
+			if base < 1 || card.Version != base || (base != previous.Base && (card.Status != "CONFIRMED" || card.Description == previous.Proposal)) {
 				return errRecheck
 			}
 			// 不复制旧执行组、批准或处理意见。重新分析完成后用户可以对照来源差异。
-			next := &project.Report{Requirement: previous.Requirement, Base: version, Version: 1, Proposal: previous.Proposal, PreviousReport: previous.ID,
+			next := &project.Report{Requirement: previous.Requirement, Base: base, Version: 1, Proposal: previous.Proposal, PreviousReport: previous.ID,
 				Status: "QUEUED", Findings: []project.Finding{}, Groups: []project.Group{}}
-			if err := Create(tx, next); err != nil {
+			if err := create(tx, next, c.GetString("email")); err != nil {
 				return err
 			}
 			id = next.ID
 			return nil
 		})
+		if c.IsAborted() {
+			return
+		}
 		switch {
 		case errors.Is(err, gorm.ErrRecordNotFound):
 			httpapi.Fail(c, 404, "NOT_FOUND", "报告不可见或不存在")

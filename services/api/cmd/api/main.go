@@ -28,6 +28,10 @@ import (
 )
 
 func routes(db *gorm.DB) *gin.Engine {
+	return routesWithTransport(db, nil)
+}
+
+func routesWithTransport(db *gorm.DB, transport http.RoundTripper) *gin.Engine {
 	// 只记录路由模板，避免把旧客户端 URL 中的搜索词、资源编号写入日志。
 	router := gin.New()
 	router.Use(func(c *gin.Context) {
@@ -42,6 +46,7 @@ func routes(db *gorm.DB) *gin.Engine {
 		}
 	})
 	auth.Register(router, db)
+	github.RegisterWebhook(router, db)
 	router.GET("/api/v1/inbox", middleware.Session(db), workspace.Inbox(db))
 	directory := router.Group("/api/v1/projects", middleware.Session(db))
 	project.Register(directory, db)
@@ -56,6 +61,7 @@ func routes(db *gorm.DB) *gin.Engine {
 	document.Register(api, db)
 	knowledge.Register(api, db)
 	github.Register(api, db)
+	github.RegisterIssueSync(api, db, transport)
 	api.GET("", func(ctx *gin.Context) {
 		var data project.Project
 		data.Email = ctx.GetString("email")
@@ -66,10 +72,17 @@ func routes(db *gorm.DB) *gin.Engine {
 			if data.Cards, err = requirement.Cards(tx); err != nil {
 				return err
 			}
+			if err = requirement.Delivery(tx, data.Cards); err != nil {
+				return err
+			}
 			if data.History, err = requirement.History(tx); err != nil {
 				return err
 			}
 			if data.Reports, err = analysis.List(tx); err != nil {
+				return err
+			}
+			// 只返回已公开决策对应的需求编号，卡片按需跳到决策记录。
+			if err := tx.Raw("SELECT code FROM app.interview_decisions WHERE project_id=? ORDER BY code", project.Current(tx)).Scan(&data.DecisionCodes).Error; err != nil {
 				return err
 			}
 			if data.Tasks, err = task.List(tx); err != nil {

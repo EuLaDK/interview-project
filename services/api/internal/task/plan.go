@@ -18,13 +18,17 @@ var (
 	errCycle          = errors.New("前置任务无效、重复或形成循环")
 	errPlan           = errors.New("需求未确认、来源已变更或该版本已规划，请刷新看板")
 	errItem           = errors.New("请检查任务名称和项目负责人")
+	errSource         = errors.New("找不到来源需求")
+	errSourceChanged  = errors.New("来源需求已更新，请核对版本后重新选择")
 )
 
 func taskError(c *gin.Context, err error) bool {
 	switch err {
-	case errBlocked, errPlan:
+	case errPlanPermission:
+		httpapi.Fail(c, 403, "FORBIDDEN", "当前角色无权操作任务")
+	case errBlocked, errPlan, errSourceChanged, errIssueTaken:
 		httpapi.Fail(c, 409, "TASK_CONFLICT", err.Error())
-	case errCycle, errItem:
+	case errCycle, errItem, errSource, errIssueURL:
 		httpapi.Fail(c, 400, "INVALID", err.Error())
 	default:
 		return httpapi.DatabaseError(c, err)

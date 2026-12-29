@@ -5,8 +5,31 @@ import (
 	"fmt"
 	"gorm.io/gorm"
 	"slices"
+	"time"
 	"traceplan/api/internal/project"
 )
+
+// 分析写回、待决策恢复和实际发布共用同一套来源核对规则。
+func InputsCurrent(report *project.Report, cards map[string]project.Card) bool {
+	if len(report.Groups) == 0 || cards[report.Requirement].Version != report.Base {
+		return false
+	}
+	for _, finding := range report.Findings {
+		source, ok := cards[finding.Source]
+		if !ok || source.Status != "CONFIRMED" || source.Version != finding.Version || source.Description != finding.Quote {
+			return false
+		}
+	}
+	for _, group := range report.Groups {
+		for _, change := range group.Changes {
+			card, ok := cards[change.ID]
+			if !ok || card.Version != change.Base || card.Description != change.Before {
+				return false
+			}
+		}
+	}
+	return true
+}
 
 // 报告和组分别计数。答复只解除阻塞，不触碰正式需求。
 func Answer(report *project.Report, question, answer, reviewer string) bool {
@@ -39,15 +62,16 @@ func Answer(report *project.Report, question, answer, reviewer string) bool {
 	return true
 }
 
-func Create(db *gorm.DB, report *project.Report) error {
-	return db.Transaction(func(tx *gorm.DB) error {
-		var id int64
-		if err := tx.Raw("INSERT INTO app.analyses(project_id,report) VALUES (?, '{}'::jsonb) RETURNING id", project.Current(tx)).Scan(&id).Error; err != nil {
-			return err
-		}
-		report.ID = fmt.Sprintf("A-%d", id)
-		return Save(tx, report)
-	})
+// 在调用方锁定成员和目标需求的事务内分配编号并写入完整报告。
+func create(tx *gorm.DB, report *project.Report, email string) error {
+	report.SubmittedBy = email
+	report.SubmittedAt = time.Now().UTC().Format(time.RFC3339Nano)
+	var id int64
+	if err := tx.Raw("INSERT INTO app.analyses(project_id,report) VALUES (?, '{}'::jsonb) RETURNING id", project.Current(tx)).Scan(&id).Error; err != nil {
+		return err
+	}
+	report.ID = fmt.Sprintf("A-%d", id)
+	return Save(tx, report)
 }
 
 func Save(tx *gorm.DB, report *project.Report) error {

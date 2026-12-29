@@ -53,6 +53,16 @@ export function neighbors(
   const result: Neighbor[] = [];
   const history = card.version !== graph.currentVersion;
   const formal = history ? "历史" : "有效";
+  // 与 Go 的 Refresh 保持一致，整组发布后按引用方的新正文重建依赖。
+  const changes = new Map(
+    preview?.groups.flatMap((group) =>
+      group.changes.map((change) => [change.resourceId, change] as const),
+    ),
+  );
+  const projected = (source: string) =>
+    changes.get(source)?.after ??
+    (source === card.id ? preview?.proposedDescription : undefined) ??
+    project.requirements[source]?.description;
   const existing = new Set<string>();
   for (const relation of graph.relations) {
     // 驳回记录仅供审计，曾经生效的旧边只在历史图中展示。
@@ -68,8 +78,8 @@ export function neighbors(
             (item) => item.id === code && item.version === version,
           );
     if (!other) continue;
-    const explicit = !incoming && relation.origin === "REFERENCE";
-    if (explicit) existing.add(code);
+    const explicit = relation.origin === "REFERENCE";
+    if (explicit) existing.add(`${relation.source}>${relation.target}`);
     const review = relation.origin === "REVIEW";
     result.push({
       id: `relation-${relation.id}`,
@@ -80,13 +90,12 @@ export function neighbors(
         ? "历史"
         : !relation.confirmed
           ? "待复核"
-          : preview && relation.origin === "MANUAL"
-            ? "可能失效"
-            : preview && explicit
-              ? preview.proposedDescription.includes(`[${code}]`)
-                ? "保留"
-                : "可能失效"
-              : formal,
+          : !preview
+            ? formal
+            : explicit &&
+                projected(relation.source)?.includes(`[${relation.target}]`)
+              ? "保留"
+              : "可能失效",
       evidence: review
         ? `由 ${relation.evidence} 同组批准发布。\n${other.description}`
         : relation.evidence,
@@ -99,22 +108,40 @@ export function neighbors(
   if (preview) {
     // 预览只比较明确的编号引用，分析发现的风险不会直接写成有效关系。
     for (const other of Object.values(project.requirements)) {
-      if (
-        other.id === card.id ||
-        other.status !== "CONFIRMED" ||
-        existing.has(other.id) ||
-        !preview.proposedDescription.includes(`[${other.id}]`)
-      )
-        continue;
-      result.push({
-        id: `new-${other.id}`,
-        incoming: false,
-        title: `${other.id} v${other.version} · ${other.title}`,
-        label: "依赖",
-        status: "新增",
-        evidence: preview.proposedDescription,
-        path: `/analyses/${preview.id}`,
-      });
+      if (other.id === card.id || other.status !== "CONFIRMED") continue;
+      const change = changes.get(other.id);
+      const title = `${other.id} v${other.version} · ${other.title}`;
+      const path = `/analyses/${preview.id}`;
+      for (const incoming of change ? [false, true] : [false]) {
+        const source = incoming ? other.id : card.id;
+        const target = incoming ? card.id : other.id;
+        const evidence = projected(source);
+        if (
+          existing.has(`${source}>${target}`) ||
+          !evidence?.includes(`[${target}]`)
+        )
+          continue;
+        result.push({
+          id: `new-${source}-${target}`,
+          incoming,
+          title,
+          label: "依赖",
+          status: "新增",
+          evidence,
+          path,
+        });
+      }
+      if (change) {
+        result.push({
+          id: `review-${other.id}`,
+          incoming: true,
+          title,
+          label: "来源",
+          status: "新增",
+          evidence: `若同组批准，将记录 ${preview.id} 为发布依据。\n${change.after}`,
+          path,
+        });
+      }
     }
     for (const finding of preview.findings) {
       if (finding.kind === "REFERENCE") continue;
@@ -164,7 +191,7 @@ export function neighbors(
       label: "来源",
       status: formal,
       evidence: graph.decision,
-      path: "/decisions",
+      path: `/decisions#interview-${card.id}`,
     });
   for (const report of project.reports) {
     const published =

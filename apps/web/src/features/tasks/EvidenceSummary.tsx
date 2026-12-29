@@ -1,6 +1,12 @@
 import { useState } from "react";
 import type { Card } from "@/features/requirements/types";
 import { request } from "@/lib/api/client";
+import {
+  type AcceptanceEvent,
+  evidenceLabels,
+  outcomes,
+  summarize,
+} from "./acceptance";
 
 const hints = {
   EMPTY: "证据不足 · 本轮尚未提交证据",
@@ -21,10 +27,12 @@ type Summary = {
 export default function EvidenceSummary({
   card,
   lastId,
+  rows,
   reload,
 }: {
   card: Card;
   lastId: number;
+  rows: AcceptanceEvent[][];
   reload: () => Promise<void>;
 }) {
   const [summary, setSummary] = useState<Summary>();
@@ -63,13 +71,36 @@ export default function EvidenceSummary({
             文件或实际运行测试。点击结果可核对原始记录。
           </p>
           {summary.items.map(({ index, signal }) => (
-            <p key={index}>
+            <div key={index}>
               <a href={`#criterion-${index}`}>
                 第 {index + 1} 项 · {card.acceptanceCriteria[index]}
               </a>
               <br />
               {hints[signal]}
-            </p>
+              {summarize(rows[index] ?? []).map((group) => (
+                <details key={group.url}>
+                  <summary>
+                    {group.url
+                      ? group.url
+                          .replace("https://github.com/", "")
+                          .replace("/pull/", " #")
+                      : "未关联 PR"}
+                    {group.entries.some((e) => e.outcome === "FAILURE") &&
+                      " · 仍有失败"}
+                    {!group.entries.some(
+                      (e) => e.kind === "TEST" && e.outcome === "SUCCESS",
+                    ) && " · 缺少成功测试"}
+                  </summary>
+                  {group.entries.map((entry) => (
+                    <a key={entry.id} href={`#evidence-${entry.id}`}>
+                      {entry.checkKey ? entry.note : evidenceLabels[entry.kind]}
+                      {entry.kind !== "CODE" && ` · ${outcomes[entry.outcome]}`}{" "}
+                      · 查看原记录
+                    </a>
+                  ))}
+                </details>
+              ))}
+            </div>
           ))}
         </section>
       )}

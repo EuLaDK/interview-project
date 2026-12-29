@@ -1,32 +1,13 @@
 import Link from "next/link";
-import { useMemo, useState } from "react";
+import { useState } from "react";
+import ChangedText from "@/components/ChangedText";
 import { useProject } from "@/components/layout/ProjectLayout";
 import type { ProjectDocument } from "@/types/api";
-import { textChanges } from "./textChanges";
 
 export type Revision = Pick<
   ProjectDocument,
   "version" | "title" | "body" | "content"
 > & { referenceVersions: Record<string, number> };
-
-function ChangedText({ before, after }: { before: string; after: string }) {
-  const { spans, simplified } = useMemo(
-    () => textChanges(before, after),
-    [before, after],
-  );
-  return (
-    <>
-      {simplified && <small>改动较多，已合并显示变化区域。</small>}
-      <p className="revision-change">
-        {spans.map((part) => {
-          if (part.removed) return <del key={part.start}>{part.value}</del>;
-          if (part.added) return <ins key={part.start}>{part.value}</ins>;
-          return part.value;
-        })}
-      </p>
-    </>
-  );
-}
 
 export default function RevisionDiff({
   item,

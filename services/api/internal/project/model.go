@@ -3,6 +3,8 @@ package project
 import "encoding/json"
 
 type Card struct {
+	Delivery    string   `json:"delivery,omitempty"`
+	Passed      int      `json:"passed,omitempty"`
 	ID          string   `json:"id"`
 	Version     int      `json:"version"`
 	Status      string   `json:"status"`
@@ -38,29 +40,45 @@ type Group struct {
 	Changes []Change `json:"changes"`
 }
 
+type Revalidation struct {
+	By      string `json:"by"`
+	At      string `json:"at"`
+	From    int64  `json:"from"`
+	To      int64  `json:"to"`
+	Checked int    `json:"checked"`
+	Reused  int    `json:"reused"`
+	Version int    `json:"version"`
+}
+
 type Report struct {
-	ReusedSources     int       `json:"reusedSources"`
-	CheckedSources    int       `json:"checkedSources"`
-	PreviousReport    string    `json:"previousReport,omitempty"`
-	KnowledgeRevision int64     `json:"knowledgeRevision"`
-	ReturnedAt        string    `json:"returnedAt,omitempty"`
-	ReturnedBy        string    `json:"returnedBy,omitempty"`
-	ReturnReason      string    `json:"returnReason,omitempty"`
-	Error             string    `json:"error,omitempty"`
-	ID                string    `json:"id"`
-	Requirement       string    `json:"requirementId"`
-	Base              int       `json:"baseVersion"`
-	Version           int       `json:"version"`
-	Status            string    `json:"status"`
-	Proposal          string    `json:"proposedDescription"`
-	Findings          []Finding `json:"findings"`
-	Groups            []Group   `json:"groups"`
-	Answer            string    `json:"answer,omitempty"`
-	Approved          string    `json:"approvedAt,omitempty"`
-	ApprovedBy        string    `json:"approvedBy,omitempty"`
+	Revalidations     []Revalidation `json:"revalidations,omitempty"`
+	CheckedRevision   int64          `json:"checkedRevision,omitempty"`
+	SubmittedBy       string         `json:"submittedBy,omitempty"`
+	SubmittedAt       string         `json:"submittedAt,omitempty"`
+	ReusedSources     int            `json:"reusedSources"`
+	CheckedSources    int            `json:"checkedSources"`
+	PreviousReport    string         `json:"previousReport,omitempty"`
+	KnowledgeRevision int64          `json:"knowledgeRevision"`
+	ReturnedAt        string         `json:"returnedAt,omitempty"`
+	ReturnedBy        string         `json:"returnedBy,omitempty"`
+	ReturnReason      string         `json:"returnReason,omitempty"`
+	Error             string         `json:"error,omitempty"`
+	ID                string         `json:"id"`
+	Requirement       string         `json:"requirementId"`
+	Base              int            `json:"baseVersion"`
+	Version           int            `json:"version"`
+	Status            string         `json:"status"`
+	Proposal          string         `json:"proposedDescription"`
+	Findings          []Finding      `json:"findings"`
+	Groups            []Group        `json:"groups"`
+	Answer            string         `json:"answer,omitempty"`
+	Approved          string         `json:"approvedAt,omitempty"`
+	ApprovedBy        string         `json:"approvedBy,omitempty"`
 }
 
 type Task struct {
+	IssueURL      string  `json:"issueUrl"`
+	IssueState    string  `json:"issueState"`
 	Iteration     string  `json:"iteration"`
 	TargetRelease string  `json:"targetRelease"`
 	DependsOn     []int64 `json:"dependsOn" gorm:"serializer:json"`
@@ -100,6 +118,7 @@ type Project struct {
 	Reports       []*Report       `json:"reports"`
 	Tasks         []Task          `json:"tasks"`
 	Members       []string        `json:"members"`
+	DecisionCodes []string        `json:"decisionCodes"`
 }
 
 // 只用于识别预置的邀请示例、首次认领和测试夹具。

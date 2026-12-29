@@ -23,11 +23,33 @@ function InterviewDecisions({ base }: { base: string }) {
       active = false;
     };
   }, []);
+  useEffect(() => {
+    function locate() {
+      const id = window.location.hash.slice(1);
+      if (
+        id.startsWith("interview-") &&
+        !items.some((item) => id === `interview-${item.code}`)
+      )
+        return;
+      const target = document.getElementById(id);
+      if (!target?.classList.contains("decision-entry")) return;
+      target.focus({ preventScroll: true });
+      target.scrollIntoView({ block: "center" });
+    }
+    locate();
+    window.addEventListener("hashchange", locate);
+    return () => window.removeEventListener("hashchange", locate);
+  }, [items]);
   if (failed) return <p role="alert">访谈决策加载失败，请刷新重试。</p>;
   return (
     <>
       {items.map((item) => (
-        <section key={item.code}>
+        <section
+          key={item.code}
+          id={`interview-${item.code}`}
+          tabIndex={-1}
+          className="decision-entry"
+        >
           <small>
             访谈决策 · {item.author} ·{" "}
             {new Date(item.createdAt).toLocaleString()}
@@ -57,20 +79,32 @@ export default function DecisionTimeline() {
       <InterviewDecisions key={base} base={base} />
       {!records.length && <p>暂无审批记录。待审批提案可在影响分析中查看。</p>}
       {records.map((report) => (
-        <section key={report.id} id={report.id}>
+        <section
+          key={report.id}
+          id={report.id}
+          tabIndex={-1}
+          className="decision-entry"
+        >
           <small>
             {report.status === "APPLIED" ? "已发布" : "已退回"} · R-{report.id}
           </small>
           <h2>{report.proposedDescription}</h2>
+          {report.submittedBy && report.submittedAt && (
+            <p>
+              {report.previousReport ? "发起复核" : "提交提案"} ·{" "}
+              {report.submittedBy} ·{" "}
+              {new Date(report.submittedAt).toLocaleString()}
+            </p>
+          )}
           {report.returnedAt ? (
             <p>
-              {report.returnedBy} ·{" "}
+              退回人 · {report.returnedBy} ·{" "}
               {new Date(report.returnedAt).toLocaleString()} ·{" "}
               {report.returnReason}
             </p>
           ) : (
             <p>
-              {report.approvedBy} ·{" "}
+              审批人 · {report.approvedBy} ·{" "}
               {report.approvedAt &&
                 new Date(report.approvedAt).toLocaleString()}
             </p>

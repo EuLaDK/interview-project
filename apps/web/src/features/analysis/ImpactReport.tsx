@@ -58,6 +58,19 @@ export default function ImpactReport({ analysisId }: { analysisId: string }) {
                 {report.id} · v{report.version} · {labels[report.status]}
               </small>
               <h2>{report.proposedDescription}</h2>
+              {["APPLIED", "REJECTED"].includes(report.status) && (
+                <Link href={`${base}/decisions#${report.id}`}>
+                  {report.status === "APPLIED" ? "发布" : "退回"}回执 · R-
+                  {report.id}
+                </Link>
+              )}
+              {report.submittedBy && report.submittedAt && (
+                <p>
+                  {report.previousReport ? "复核发起人" : "提案人"} ·{" "}
+                  {report.submittedBy} ·{" "}
+                  {new Date(report.submittedAt).toLocaleString()}
+                </p>
+              )}
               <Recheck report={report} />
               {["READY", "WAITING"].includes(report.status) && (
                 <Link
@@ -74,7 +87,17 @@ export default function ImpactReport({ analysisId }: { analysisId: string }) {
                 </Link>
                 {report.knowledgeRevision > 0 &&
                   ` · 项目知识版本 ${report.knowledgeRevision}`}
+                {report.checkedRevision &&
+                  ` · 已核对至版本 ${report.checkedRevision}`}
               </p>
+              {report.revalidations?.map((entry) => (
+                <p key={entry.version}>
+                  {entry.by} 于 {new Date(entry.at).toLocaleString("zh-CN")}{" "}
+                  核对后恢复本报告。 报告 v{entry.version} · 知识修订{" "}
+                  {entry.from} → {entry.to} · 重新检查 {entry.checked}{" "}
+                  条来源，复用 {entry.reused} 条。
+                </p>
+              ))}
               {["QUEUED", "RUNNING"].includes(report.status) && (
                 <p role="status">
                   正在核对影响范围，可以关闭页面，稍后从分析记录继续查看。
@@ -113,7 +136,10 @@ export default function ImpactReport({ analysisId }: { analysisId: string }) {
                   </details>
                 </article>
               ))}
-              {report.status === "WAITING" && <QuestionPanel report={report} />}
+              <QuestionPanel
+                key={`questions-${report.id}-${project.email}`}
+                report={report}
+              />
               {report.status === "REJECTED" && (
                 <article>
                   <b>{report.returnedBy} 已退回</b>
@@ -123,9 +149,9 @@ export default function ImpactReport({ analysisId }: { analysisId: string }) {
                   </Link>
                 </article>
               )}
-              {["READY", "APPLIED", "REJECTED"].includes(report.status) && (
-                <GroupReview report={report} />
-              )}
+              {["WAITING", "READY", "APPLIED", "REJECTED"].includes(
+                report.status,
+              ) && <GroupReview report={report} />}
               {["READY", "WAITING"].includes(report.status) && (
                 <ReturnProposal key={report.id} report={report} />
               )}

@@ -46,9 +46,9 @@ const currentEvidence = `WITH source AS (
  SELECT e.*,max(e.id) FILTER (WHERE kind='RETURN') OVER (PARTITION BY criterion) AS returned
  FROM source s JOIN app.acceptance_events e ON e.requirement_id=s.id AND e.version=s.version
 ), latest AS (
- SELECT DISTINCT ON (criterion,pull_url,kind) criterion,pull_url,kind,outcome
- FROM history WHERE id>coalesce(returned,0) AND kind NOT IN ('PASS','RETURN')
- ORDER BY criterion,pull_url,kind,id DESC
+ SELECT DISTINCT ON (criterion,pull_url,kind,check_key) criterion,pull_url,kind,outcome
+ FROM history WHERE id>coalesce(returned,0) AND kind NOT IN ('PASS','RETURN','MERGE')
+ ORDER BY criterion,pull_url,kind,check_key,id DESC
 )
 SELECT s.total,coalesce((SELECT max(id) FROM history),0) AS last_id,l.*
 FROM source s LEFT JOIN latest l ON true ORDER BY l.criterion,l.pull_url,l.kind`

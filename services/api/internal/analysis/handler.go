@@ -3,50 +3,61 @@ package analysis
 import (
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
+	"traceplan/api/internal/permission"
 	"traceplan/api/internal/platform/httpapi"
 	"traceplan/api/internal/project"
 	"traceplan/api/internal/requirement"
 )
 
-func propose(ctx *gin.Context, cards map[string]project.Card) *project.Report {
-	input, ok := httpapi.Bind[struct {
-		ExpectedVersion     int
-		ProposedDescription string
-	}](ctx)
-	if !ok {
-		return nil
+// 角色校验和写入在同一事务内完成。成员被移除时读取到的空角色也不能提交。
+func lockMember(tx *gorm.DB, ctx *gin.Context, decision bool) error {
+	var role string
+	if err := tx.Raw("SELECT role FROM app.project_members WHERE project_id=? AND user_id=? FOR SHARE", project.Current(tx), ctx.GetString("userID")).Scan(&role).Error; err != nil {
+		return err
 	}
-	card := cards[ctx.Param("id")]
-	if card.ID == "" {
-		httpapi.Fail(ctx, 404, "NOT_FOUND", "找不到需求")
-		return nil
+	if !permission.CanApprove(role) && (decision || role != "Member") {
+		httpapi.Fail(ctx, 403, "FORBIDDEN", "当前角色无权执行此操作")
 	}
-	if input.ExpectedVersion != card.Version {
-		httpapi.Conflict(ctx, card.Version)
-		return nil
-	}
-	if !httpapi.Valid(input.ProposedDescription, 12000) || (card.Status == "DRAFT" && input.ProposedDescription != card.Description) || (card.Status == "CONFIRMED" && input.ProposedDescription == card.Description) {
-		httpapi.Fail(ctx, 400, "INVALID", "草稿需先保存再提交，正式需求请填写新的描述")
-		return nil
-	}
-	return &project.Report{Requirement: card.ID, Base: card.Version, Version: 1, Status: "QUEUED", Proposal: input.ProposedDescription, Findings: []project.Finding{}, Groups: []project.Group{}}
+	return nil
 }
 
 func Register(api *gin.RouterGroup, db *gorm.DB) {
 	registerRecheck(api, db)
+	api.POST("/analyses/:report/revalidate", revalidate(db))
 	api.GET("/analyses/:report/revisions", revisionHistory(db))
 	api.POST("/requirements/:id/analyses", func(ctx *gin.Context) {
-		conn := db.WithContext(ctx.Request.Context())
-		cards, err := requirement.Cards(conn)
-		if httpapi.DatabaseError(ctx, err) {
+		input, ok := httpapi.Bind[struct {
+			ExpectedVersion     int
+			ProposedDescription string
+		}](ctx)
+		if !ok {
 			return
 		}
-		// 先保存提案再返回 202。关闭浏览器不会取消已提交的任务。
-		report := propose(ctx, cards)
-		if report == nil {
-			return
-		}
-		if !httpapi.DatabaseError(ctx, Create(conn, report)) {
+		report := &project.Report{Requirement: ctx.Param("id"), Base: input.ExpectedVersion, Version: 1, Status: "QUEUED", Proposal: input.ProposedDescription, Findings: []project.Finding{}, Groups: []project.Group{}}
+		err := db.WithContext(ctx.Request.Context()).Transaction(func(tx *gorm.DB) error {
+			if err := lockMember(tx, ctx, false); err != nil || ctx.IsAborted() {
+				return err
+			}
+			var card requirement.Requirement
+			result := tx.Raw("SELECT version,status,description FROM app.requirements WHERE project_id=? AND code=? FOR SHARE", project.Current(tx), report.Requirement).Scan(&card)
+			if result.Error != nil {
+				return result.Error
+			}
+			if result.RowsAffected == 0 {
+				httpapi.Fail(ctx, 404, "NOT_FOUND", "找不到需求")
+				return nil
+			}
+			if report.Base != int(card.Version) {
+				httpapi.Conflict(ctx, int(card.Version))
+				return nil
+			}
+			if !httpapi.Valid(report.Proposal, 12000) || (card.Status == "DRAFT" && report.Proposal != card.Description) || (card.Status == "CONFIRMED" && report.Proposal == card.Description) {
+				httpapi.Fail(ctx, 400, "INVALID", "草稿需先保存再提交，正式需求请填写新的描述")
+				return nil
+			}
+			return create(tx, report, ctx.GetString("email"))
+		})
+		if !ctx.IsAborted() && !httpapi.DatabaseError(ctx, err) {
 			ctx.JSON(202, gin.H{"analysisId": report.ID, "status": report.Status})
 		}
 	})
@@ -74,6 +85,13 @@ func Register(api *gin.RouterGroup, db *gorm.DB) {
 		}
 		var status string
 		err := db.WithContext(ctx.Request.Context()).Transaction(func(tx *gorm.DB) error {
+			var revision int64
+			if err := tx.Raw("SELECT knowledge_revision FROM app.projects WHERE id=? FOR SHARE", project.Current(tx)).Scan(&revision).Error; err != nil {
+				return err
+			}
+			if err := lockMember(tx, ctx, true); err != nil || ctx.IsAborted() {
+				return err
+			}
 			report, err := Find(tx, ctx.Param("report"), true)
 			if err != nil {
 				return err
@@ -81,6 +99,18 @@ func Register(api *gin.RouterGroup, db *gorm.DB) {
 			if report.Version != input.ExpectedVersion || report.Status != "WAITING" {
 				httpapi.Conflict(ctx, report.Version)
 				return nil
+			}
+			cards, err := requirement.Cards(tx)
+			if err != nil {
+				return err
+			}
+			if max(report.KnowledgeRevision, report.CheckedRevision) != revision || !InputsCurrent(report, cards) {
+				status = "STALE"
+				report.Status = status
+				for i := range report.Groups {
+					report.Groups[i].Status = status
+				}
+				return Save(tx, report)
 			}
 			if !Answer(report, input.QuestionID, input.Answer, ctx.GetString("email")) {
 				httpapi.Fail(ctx, 400, "INVALID", "请核对待处理的问题与答复")
@@ -94,6 +124,10 @@ func Register(api *gin.RouterGroup, db *gorm.DB) {
 			return
 		}
 		if !ctx.IsAborted() && !httpapi.DatabaseError(ctx, err) {
+			if status == "STALE" {
+				httpapi.Fail(ctx, 409, "PLAN_STALE", "答复依据已变化，请先复核报告")
+				return
+			}
 			ctx.JSON(202, gin.H{"analysisId": ctx.Param("report"), "status": status})
 		}
 	})

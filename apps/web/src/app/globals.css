@@ -269,7 +269,8 @@ button[aria-pressed="true"] {
   color: #17674e;
   font-weight: 600;
 }
-article:target {
+article:target,
+.board article:focus {
   border-color: var(--green);
 }
 .board article {
@@ -519,4 +520,12 @@ body:has(.directory) {
       opacity: 0;
     }
   }
+}
+.decision-entry:focus,
+.evidence-entry:target,
+.evidence-entry:focus,
+.decision-entry:target {
+  outline: 2px solid var(--green);
+  outline-offset: 2px;
+  scroll-margin-block: 80px;
 }

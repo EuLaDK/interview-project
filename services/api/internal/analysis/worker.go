@@ -143,19 +143,9 @@ func ProcessNext(db *gorm.DB) (bool, error) {
 		report.Status = "FAILED"
 		report.Error = err.Error()
 	} else {
-		// 人工关系只补充核对依据。它不能替代原有风险判断，也不能增加可执行的修改。
-		links, err := knowledge.ReviewReasons(db, cards[report.Requirement], cards)
-		if err != nil {
+		if err := addReviewReasons(db, report, cards); err != nil {
 			return true, err
 		}
-		for index := range report.Findings {
-			item := &report.Findings[index]
-			if reason, ok := links[item.Source]; ok {
-				item.Reason += " " + reason
-				delete(links, item.Source)
-			}
-		}
-		report.Findings = mergeReferences(report.Findings, links, cards)
 	}
 	return true, db.Transaction(func(tx *gorm.DB) error {
 		// 与草稿保存、审批共用同一个项目锁，防止刚核对完版本，写回前又被别人更新。
@@ -190,22 +180,29 @@ func ProcessNext(db *gorm.DB) (bool, error) {
 			if err != nil {
 				return err
 			}
-			for _, finding := range report.Findings {
-				if fresh[finding.Source].Version != finding.Version {
-					report.Status, report.Groups[0].Status = "STALE", "STALE"
-					break
-				}
-			}
-			for _, change := range report.Groups[0].Changes {
-				if fresh[change.ID].Version != change.Base {
-					report.Status = "STALE"
-					report.Groups[0].Status = "STALE"
-					break
-				}
+			if !InputsCurrent(report, fresh) {
+				report.Status, report.Groups[0].Status = "STALE", "STALE"
 			}
 		}
 		return Save(tx, report)
 	})
+}
+
+// 人工关系只补充依据，不能增加可执行的修改。
+func addReviewReasons(db *gorm.DB, report *project.Report, cards map[string]project.Card) error {
+	links, err := knowledge.ReviewReasons(db, cards[report.Requirement], cards)
+	if err != nil {
+		return err
+	}
+	for index := range report.Findings {
+		item := &report.Findings[index]
+		if reason, ok := links[item.Source]; ok {
+			item.Reason += " " + reason
+			delete(links, item.Source)
+		}
+	}
+	report.Findings = mergeReferences(report.Findings, links, cards)
+	return nil
 }
 
 // 本地 API 进程启动一个消费循环，重启后也会继续领取未完成的任务。

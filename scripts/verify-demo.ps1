@@ -29,6 +29,8 @@ try {
     if ($LASTEXITCODE) { throw 'Impact prediction failed' }
     & $python evals/score.py evals/predictions.local.jsonl --strict
     if ($LASTEXITCODE) { throw 'Impact evaluation failed' }
+    node scripts/graph-preview.test.mjs
+    if ($LASTEXITCODE) { throw 'Graph preview tests failed' }
     Set-Location (Join-Path $root 'apps/web')
     npm.cmd run typecheck
     if ($LASTEXITCODE) { throw 'TypeScript checks failed' }

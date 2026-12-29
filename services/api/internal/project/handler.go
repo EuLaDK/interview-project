@@ -30,11 +30,17 @@ func Register(directory *gin.RouterGroup, db *gorm.DB) {
 	directory.POST("", func(ctx *gin.Context) {
 		input, ok := httpapi.Bind[struct {
 			Name string `json:"name"`
+			Idea string `json:"idea"`
 		}](ctx)
 		if !ok {
 			return
 		}
 		name := strings.TrimSpace(input.Name)
+		idea := strings.TrimSpace(input.Idea)
+		if idea != "" && !httpapi.Valid(idea, 160) {
+			httpapi.Fail(ctx, 400, "INVALID", "项目想法请控制在 160 字内")
+			return
+		}
 		if !httpapi.Valid(name, 80) {
 			httpapi.Fail(ctx, 400, "INVALID", "项目名需要 1 至 80 个字符")
 			return
@@ -47,8 +53,11 @@ func Register(directory *gin.RouterGroup, db *gorm.DB) {
             RETURNING id,name,number,workspace_id
         ), granted AS (
             INSERT INTO app.project_members(project_id,user_id,role) SELECT id,?,'Owner' FROM created RETURNING project_id,role
+        ), initial_interview AS (
+            INSERT INTO app.private_interviews(project_id,user_id,version,answers)
+            SELECT id,?,1,jsonb_build_object('goal',?::text) FROM created WHERE ?::text<>''
         ) SELECT 'P-'||p.number AS code,p.name,'W-'||w.number AS workspace,w.name AS workspace_name,m.role
-          FROM created p JOIN granted m ON m.project_id=p.id JOIN app.workspaces w ON w.id=p.workspace_id`, name, owner, owner).Scan(&item)
+          FROM created p JOIN granted m ON m.project_id=p.id JOIN app.workspaces w ON w.id=p.workspace_id`, name, owner, owner, owner, idea, idea).Scan(&item)
 		if httpapi.DatabaseError(ctx, result.Error) {
 			return
 		}

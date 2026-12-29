@@ -59,7 +59,13 @@ func TestPrivateProjects(test *testing.T) {
 	call("GET", "/inbox", "", 401)
 	call("POST", "/auth/register", `{"email":"alice@example.test","password":"test-account"}`, 200)
 	alice := session
-	first := decodeResult[project.Summary](test, call("POST", "/projects", `{"name":"甲项目"}`, 201))
+	first := decodeResult[project.Summary](test, call("POST", "/projects", `{"name":"甲项目","idea":"创建者的私人目标"}`, 201))
+	if !strings.Contains(string(call("GET", "/projects/"+first.Code+"/interview", "", 200)), "创建者的私人目标") {
+		test.Fatal("初始访谈丢失")
+	}
+	if strings.Contains(string(call("GET", "/projects/"+first.Code, "", 200)), "创建者的私人目标") {
+		test.Fatal("私人目标泄漏到项目详情")
+	}
 	path := "/projects/" + first.Code
 	call("POST", path+"/requirements", `{"title":"甲","description":"甲的私有草稿"}`, 201)
 	call("POST", "/auth/register", `{"email":"bob@example.test","password":"test-account"}`, 200)
@@ -119,7 +125,19 @@ func TestPrivateProjects(test *testing.T) {
 	privateComments := privateDoc + "/comments"
 	annotation := `{"version":1,"start":2,"quote":"正文","message":"私人批注"}`
 	call("POST", privateComments, strings.Replace(annotation, `"start":2`, `"start":1`, 1), 409)
-	call("POST", privateComments, annotation, 201)
+	commentID := decodeResult[struct{ ID int64 }](test, call("POST", privateComments, annotation, 201)).ID
+	thread := fmt.Sprintf("%s/%d/events", privateComments, commentID)
+	reply := `{"version":1,"expectedRevision":1,"action":"REPLY","message":"已复核私人原文"}`
+	call("POST", thread, `{"version":1,"expectedRevision":1,"action":"REPLY","message":" "}`, 400)
+	call("POST", thread, reply, 201)
+	call("POST", thread, reply, 409)
+	call("POST", thread, `{"version":1,"expectedRevision":2,"action":"RESOLVE"}`, 201)
+	call("POST", thread, `{"version":1,"expectedRevision":3,"action":"REPLY","message":"已解决后不能直接回复"}`, 409)
+	call("POST", thread, `{"version":1,"expectedRevision":3,"action":"REOPEN"}`, 201)
+	threadLog := string(call("GET", privateComments+"?version=1", "", 200))
+	if strings.Count(threadLog, "已复核私人原文") != 1 || !strings.Contains(threadLog, `"resolved":false`) || !strings.Contains(threadLog, "REOPEN") {
+		test.Fatal("批注讨论记录或状态错误", threadLog)
+	}
 	if !strings.Contains(string(call("GET", privateComments+"?version=1", "", 200)), "私人批注") {
 		test.Fatal("作者看不到自己的批注")
 	}
@@ -187,7 +205,10 @@ func TestPrivateProjects(test *testing.T) {
 	session = alice
 	call("PATCH", privateDoc, `{"expectedVersion":1,"title":"公开摘要","body":"只公开这一句","visibility":"PROJECT"}`, 200)
 	call("POST", privateComments, annotation, 409)
-	call("POST", privateComments, `{"version":2,"start":1,"quote":"公开","message":"公开讨论"}`, 201)
+	call("POST", thread, `{"version":1,"expectedRevision":4,"action":"RESOLVE"}`, 409)
+	publicID := decodeResult[struct{ ID int64 }](test, call("POST", privateComments, `{"version":2,"start":1,"quote":"公开","message":"公开讨论"}`, 201)).ID
+	publicThread := fmt.Sprintf("%s/%d/events", privateComments, publicID)
+	publicReply := `{"version":2,"expectedRevision":1,"action":"REPLY","message":"公开范围内的回复"}`
 	share = strings.ReplaceAll(strings.Replace(share, "仅自己可见", "公开问题", 1), `"version":1`, `"version":2`)
 	call("POST", chat, strings.Replace(share, "true", "false", 1), 400)
 	call("POST", chat, share, 201)
@@ -199,6 +220,19 @@ func TestPrivateProjects(test *testing.T) {
 	}
 	session = bob
 	history := string(call("GET", privateDoc+"/versions", "", 200))
+	call("POST", thread, publicReply, 409)
+	call("POST", publicThread, publicReply, 201)
+	session = alice
+	call("POST", path+"/members", `{"email":"bob@example.test","role":"Viewer"}`, 200)
+	session = bob
+	resolve := `{"version":2,"expectedRevision":2,"action":"RESOLVE"}`
+	call("POST", publicThread, resolve, 403)
+	if !strings.Contains(string(call("GET", privateComments+"?version=2", "", 200)), "公开范围内的回复") {
+		test.Fatal("只读成员看不到已获授权的批注回复")
+	}
+	session = alice
+	call("POST", path+"/members", `{"email":"bob@example.test","role":"Member"}`, 200)
+	session = bob
 	if string(call("GET", privateComments+"?version=1", "", 200)) != "[]" || !strings.Contains(string(call("GET", privateComments+"?version=2", "", 200)), "公开讨论") {
 		test.Fatal("扩大文档授权后批注范围错误")
 	}
@@ -211,6 +245,7 @@ func TestPrivateProjects(test *testing.T) {
 	session = alice
 	call("PATCH", privateDoc, `{"expectedVersion":2,"title":"再次收回","body":"仅本人","visibility":"PRIVATE"}`, 200)
 	session = bob
+	call("POST", publicThread, resolve, 409)
 	if string(call("GET", privateComments+"?version=2", "", 200)) != "[]" {
 		test.Fatal("收回文档授权后仍可见旧批注")
 	}
@@ -235,6 +270,7 @@ func TestPrivateProjects(test *testing.T) {
 	call("POST", path+"/members", `{"email":"bob@example.test","role":"Remove"}`, 200)
 	session = bob
 	call("GET", path+cardPath+"?version=1", "", 404)
+	call("POST", publicThread, resolve, 404)
 	call("GET", graphURL, "", 404)
 	call("GET", path, "", 404)
 	if string(call("GET", "/inbox", "", 200)) != "[]" {
@@ -317,10 +353,31 @@ func TestPrivateProjects(test *testing.T) {
 		test.Fatal(err)
 	}
 	change := other + "/analyses/" + proposal.AnalysisID
+	checkInbox := func(detail string) {
+		test.Helper()
+		if !strings.Contains(string(call("GET", "/inbox", "", 200)), proposal.AnalysisID+" · G-1 · "+detail) {
+			test.Fatalf("工作台未显示本次报告的处理进度 %s", detail)
+		}
+	}
+	checkInbox("2 项待答 · 1 条需求")
+	// 另一个标签页修改送审草稿后，待答问题也要失效，不能留在工作台。
+	if err := tx.SavePoint("edit_waiting").Error; err != nil {
+		test.Fatal(err)
+	}
+	call("PATCH", other+"/requirements/REQ-006", `{"expectedVersion":1,"description":"调整后的额度规则"}`, 200)
+	call("POST", change+"/answers", `{"expectedVersion":1,"questionId":"review-REQ-004","answer":"旧问题"}`, 409)
+	if strings.Contains(string(call("GET", "/inbox", "", 200)), proposal.AnalysisID+" · G-1") {
+		test.Fatal("过期问题仍然出现在待办")
+	}
+	if err := tx.RollbackTo("edit_waiting").Error; err != nil {
+		test.Fatal(err)
+	}
 	call("POST", change+"/answers", `{"expectedVersion":1,"questionId":"review-REQ-004","answer":"旧客户保留原额度"}`, 202)
+	checkInbox("1 项待答 · 1 条需求")
 	call("POST", change+"/groups/G-1/approve", `{"expectedVersion":2}`, 409)
 	call("POST", change+"/answers", `{"expectedVersion":2,"questionId":"review-REQ-004","answer":"重复答复"}`, 400)
 	call("POST", change+"/answers", `{"expectedVersion":2,"questionId":"review-REQ-005","answer":"新额度只适用于新签约客户"}`, 202)
+	checkInbox("1 条需求")
 	call("POST", change+"/groups/G-1/approve", `{"expectedVersion":3}`, 200)
 	final := decodeResult[project.Report](test, call("GET", change, "", 200))
 	if len(final.Findings) != 2 || final.Findings[0].Reviewer != "bob@example.test" || len(final.Groups[0].Changes) != 1 {
@@ -381,8 +438,47 @@ func TestPrivateProjects(test *testing.T) {
 	}
 	ci("9", "SUCCESS")
 	checkSummary("CI_ONLY")
-	if strings.Contains(string(call("GET", "/inbox", "", 200)), "pull/9") {
-		test.Fatal("CI 恢复后仍有失败提醒")
+	merge := mergeDelivery(test, tx, second.Code)
+	merge("first", 42, 9, false, 401)
+	merge("first", 43, 9, true, 403)
+	merge("first", 42, 9, true, 204)
+	merge("first", 42, 9, true, 204)
+	merge("another", 42, 9, true, 204)
+	merge("early", 42, 12, true, 204)
+	checkMerges := func(want int) {
+		test.Helper()
+		for _, endpoint := range []string{other + "/acceptance", "/inbox"} {
+			body := string(call("GET", endpoint, "", 200))
+			if strings.Count(body, `"kind":"MERGE"`) != want {
+				test.Fatalf("合并记录条数错误 %s %s", endpoint, body)
+			}
+		}
+	}
+	checkMerges(1)
+	ci("12", "SUCCESS")
+	checkMerges(2)
+	checkSummary("CI_ONLY")
+	checkRun := checkDelivery(test, tx, second.Code, 9)
+	beforeCheck := latest()
+	checkRun(21, "build", "a", "failure")
+	if body := string(call("POST", accept, `{"version":2,"lastId":`+beforeCheck+`,"kind":"RETURN","note":"过期操作","createTask":true}`, 409)); !strings.Contains(body, `"STALE"`) {
+		test.Fatal("自动检查到达后仍能提交旧验收决定")
+	}
+	checkRun(21, "build", "a", "failure")
+	checkRun(22, "lint", "a", "success")
+	checkRun(23, "build", "b", "success")
+	checkSummary("FAILED_CHECK")
+	checkRun(24, "build", "a", "success")
+	checkRun(20, "build", "a", "failure")
+	checkSummary("CI_ONLY")
+	if body := string(call("GET", other+"/acceptance", "", 200)); strings.Count(body, `"checkKey"`) != 4 {
+		test.Fatal("检查事件重复或丢失", body)
+	}
+	call("POST", accept, `{"version":2,"kind":"MERGE","note":"手工事件"}`, 400)
+	for _, item := range decodeResult[[]struct{ Kind, Detail string }](test, call("GET", "/inbox", "", 200)) {
+		if item.Kind == "CI" && strings.Contains(item.Detail, "pull/9") {
+			test.Fatal("CI 恢复后仍有失败提醒")
+		}
 	}
 	last = latest()
 	call("POST", accept, `{"version":2,"lastId":`+last+`,"kind":"PASS","note":"仅流水线通过"}`, 409)
@@ -403,13 +499,45 @@ func TestPrivateProjects(test *testing.T) {
 	call("POST", accept, `{"version":2,"lastId":`+last+`,"kind":"RETURN","note":"无权退回"}`, 403)
 	call("POST", accept, `{"version":2,"lastId":`+last+`,"kind":"TEST","note":"只测了成功登录"}`, 201)
 	session = bob
+	ci("11", "FAILURE")
+	if !strings.Contains(string(call("GET", "/inbox", "", 200)), "pull/11") {
+		test.Fatal("本轮 CI 失败未提醒")
+	}
 	redo := `{"version":2,"lastId":` + latest() + `,"kind":"RETURN","note":"缺少过期覆盖","createTask":true}`
 	call("POST", accept, redo, 201)
+	if strings.Contains(string(call("GET", "/inbox", "", 200)), `"kind":"MERGE"`) {
+		test.Fatal("退回后仍展示待验收合并提醒")
+	}
+	if strings.Contains(string(call("GET", "/inbox", "", 200)), "pull/11") {
+		test.Fatal("退回后仍然展示上一轮的失败提醒")
+	}
 	checkSummary("EMPTY")
 	call("POST", accept, redo, 409)
+	ci("9", "SUCCESS")
+	checkSummary("CI_ONLY")
+	if body := string(call("GET", other+"/acceptance", "", 200)); strings.Count(body, `"checkKey"`) != 4 {
+		test.Fatal("退回后重复关联带入上一轮检查")
+	}
 	call("POST", accept, `{"version":2,"lastId":`+latest()+`,"kind":"PASS","note":"无新证据"}`, 409)
+	for _, outcome := range []string{"SUCCESS", "FAILURE", "UNKNOWN"} {
+		call("POST", accept, `{"version":2,"lastId":`+latest()+`,"kind":"TEST","note":"复测","pullUrl":"https://github.com/demo/test/pull/7","outcome":"`+outcome+`"}`, 201)
+		if outcome != "SUCCESS" {
+			call("POST", accept, `{"version":2,"lastId":`+latest()+`,"kind":"PASS","note":"不能沿用旧成功"}`, 409)
+		}
+	}
 	call("POST", accept, `{"version":2,"lastId":`+latest()+`,"kind":"MANUAL","note":"过期请求已拦截"}`, 201)
+	progress := func(want string, passed int) {
+		test.Helper()
+		card := decodeResult[project.Card](test, call("GET", other+cardPath, "", 200))
+		if card.Delivery != want || card.Passed != passed || card.Status != "CONFIRMED" || card.Version != 2 {
+			test.Fatalf("需求进度错误 %+v", card)
+		}
+	}
+	progress("IN_PROGRESS", 0)
 	call("POST", accept, `{"version":2,"lastId":`+latest()+`,"kind":"PASS","note":"核对通过"}`, 201)
+	progress("COMPLETED", 1)
+	ci("7", "FAILURE")
+	progress("IN_PROGRESS", 0)
 	// 第三条需求通过 REQ-002 间接引用 REQ-001。仅提示复核，不扩大执行范围。
 	call("POST", other+"/requirements", `{"title":"间接关联","description":"参考 [REQ-002]"}`, 201)
 	publish("REQ-007", "参考 [REQ-002]")
@@ -448,6 +576,7 @@ func TestPrivateProjects(test *testing.T) {
 	secondURL := proposeLink()
 	call("POST", firstURL, `{"action":"CONFIRM"}`, 409)
 	before := check("REQ-007", "独立说明")
+	independent := check("REQ-004", "调整额度说明")
 	if len(before.Findings) != 1 || before.Findings[0].Source != "REQ-002" {
 		test.Fatalf("未确认关系影响了分析 %+v", before)
 	}
@@ -466,6 +595,17 @@ func TestPrivateProjects(test *testing.T) {
 	}
 	call("POST", secondURL, `{"action":"RETIRE","reason":"关联已取消"}`, 200)
 	assertStale(linked.ID)
+	stillReady := decodeResult[project.Report](test, call("GET", other+"/analyses/"+independent.ID, "", 200))
+	if stillReady.Status != "READY" || stillReady.KnowledgeRevision != independent.KnowledgeRevision || stillReady.CheckedRevision != independent.KnowledgeRevision+2 {
+		test.Fatalf("无关人工关系影响独立提案 %+v", stillReady)
+	}
+	if err := tx.SavePoint("independent_approval").Error; err != nil {
+		test.Fatal(err)
+	}
+	call("POST", other+"/analyses/"+independent.ID+"/groups/G-1/approve", `{"expectedVersion":1}`, 200)
+	if err := tx.RollbackTo("independent_approval").Error; err != nil {
+		test.Fatal(err)
+	}
 	changesSince := func(reportID string) string {
 		return string(call("GET", other+"/analyses/"+reportID+"/revisions", "", 200))
 	}
@@ -474,6 +614,42 @@ func TestPrivateProjects(test *testing.T) {
 	}
 	if log := changesSince(linked.ID); strings.Contains(log, `"action":"CONFIRM"`) || !strings.Contains(log, `"action":"RETIRE"`) {
 		test.Fatal("修订起点错误", log)
+	}
+	revisions := other + "/analyses/" + linked.ID + "/revisions"
+	call("GET", revisions+"?before=0", "", 400)
+	call("GET", revisions+"?before=abc", "", 400)
+	if err := tx.SavePoint("revision_pages").Error; err != nil {
+		test.Fatal(err)
+	}
+	// 复制当前项目的最后一条历史事件，跨过 50 条分页边界。翻页前追加一条新事件。
+	addEvents := func(count int) {
+		test.Helper()
+		if err := tx.Exec(`WITH p AS (
+            UPDATE app.projects SET knowledge_revision=knowledge_revision+? WHERE 'P-'||number=? RETURNING id,knowledge_revision
+          ) INSERT INTO app.knowledge_changes(project_id,revision,action,relation_id)
+          SELECT p.id,c.revision+n,c.action,c.relation_id FROM p JOIN app.knowledge_changes c
+          ON c.project_id=p.id AND c.revision=p.knowledge_revision-?
+          CROSS JOIN generate_series(1,?::int) n`, count, second.Code, count, count).Error; err != nil {
+			test.Fatal(err)
+		}
+	}
+	type revisionPage struct {
+		NextBefore int64
+		Incomplete bool
+		Items      []struct{ Revision int64 }
+	}
+	addEvents(50)
+	page := decodeResult[revisionPage](test, call("GET", revisions, "", 200))
+	if len(page.Items) != 50 || page.NextBefore != page.Items[49].Revision || !page.Incomplete {
+		test.Fatal("第一页没有正确截断修订记录")
+	}
+	addEvents(1)
+	tail := decodeResult[revisionPage](test, call("GET", fmt.Sprintf("%s?before=%d", revisions, page.NextBefore), "", 200))
+	if len(tail.Items) != 1 || tail.Items[0].Revision != page.NextBefore-1 || tail.Incomplete || tail.NextBefore != 0 {
+		test.Fatal("追加修订后分页重复或漏掉旧记录")
+	}
+	if err := tx.RollbackTo("revision_pages").Error; err != nil {
+		test.Fatal(err)
 	}
 	if after := check("REQ-007", "独立说明"); len(after.Findings) != 1 {
 		test.Fatalf("停用后仍然影响分析 %+v", after)
@@ -504,6 +680,22 @@ func TestPrivateProjects(test *testing.T) {
 	}
 	call("POST", other+"/analyses/"+chain.ID+"/groups/G-1/approve", `{"expectedVersion":1}`, 409)
 	call("POST", other+"/analyses/"+unlinked.ID+"/groups/G-1/approve", `{"expectedVersion":1}`, 409)
+	if err := tx.SavePoint("revalidate").Error; err != nil {
+		test.Fatal(err)
+	}
+	call("POST", other+"/analyses/"+chain.ID+"/revalidate", `{"expectedVersion":1}`, 409)
+	recoverURL := other + "/analyses/" + unlinked.ID
+	call("POST", recoverURL+"/revalidate", `{"expectedVersion":1}`, 200)
+	restored := decodeResult[project.Report](test, call("GET", recoverURL, "", 200))
+	if restored.Status != "READY" || restored.Version != 2 || restored.Groups[0].Version != 2 || len(restored.Revalidations) != 1 || restored.Revalidations[0].Checked != 1 || restored.Revalidations[0].By != "bob@example.test" || restored.Revalidations[0].From != unlinked.KnowledgeRevision || restored.Revalidations[0].To != restored.CheckedRevision {
+		test.Fatalf("增量核对错误 %+v", restored)
+	}
+	call("POST", recoverURL+"/revalidate", `{"expectedVersion":1}`, 409)
+	call("POST", recoverURL+"/groups/G-1/approve", `{"expectedVersion":1}`, 409)
+	call("POST", recoverURL+"/groups/G-1/approve", `{"expectedVersion":2}`, 200)
+	if err := tx.RollbackTo("revalidate").Error; err != nil {
+		test.Fatal(err)
+	}
 	recheck := other + "/analyses/" + chain.ID + "/recheck"
 	call("POST", recheck, `{"expectedVersion":9}`, 409)
 	again := call("POST", recheck, `{"expectedVersion":1}`, 202)
@@ -574,6 +766,62 @@ func TestPrivateProjects(test *testing.T) {
 	patch(otherChild, "已完成", 1, "", 200)
 	patch(child, "进行中", 2, "", 200)
 	patch(root, "待处理", 2, "", 409)
+	const issue = `,"issueUrl":"https://github.com/demo/test/issues/17"`
+	patch(root, "已完成", 2, issue, 200)
+	patch(child, "进行中", 3, issue, 409)
+	patch(child, "进行中", 3, `,"issueUrl":"https://github.com/demo/test/pull/17"`, 400)
+	sendIssue := sendDelivery(test, tx, second.Code)
+	deliver := func(key, action, state string, sec int) {
+		sendIssue(key, "issues", fmt.Sprintf(`{"repository":{"id":42,"full_name":"demo/test"},"action":"%s","issue":{"number":17,"state":"%s","updated_at":"2026-12-29T08:00:%02dZ"}}`, action, state, sec), true, 204)
+	}
+	deliver("blocked", "reopened", "open", 1)
+	var snapshot project.Task
+	verifyIssue := func(status, state string, version int) {
+		test.Helper()
+		if err := tx.Raw("SELECT status,version,issue_state FROM app.tasks WHERE id=?", root.ID).Scan(&snapshot).Error; err != nil || snapshot.Status != status || snapshot.Version != version || snapshot.IssueState != state {
+			test.Fatalf("Issue 状态不符 %+v %v", snapshot, err)
+		}
+	}
+	verifyIssue("已完成", "open", 4)
+	patch(child, "待处理", 3, "", 200)
+	patch(otherChild, "待处理", 2, "", 200)
+	deliver("closed", "closed", "closed", 3)
+	deliver("closed", "closed", "closed", 3)
+	deliver("late", "reopened", "open", 2)
+	verifyIssue("已完成", "closed", 5)
+	deliver("open", "reopened", "open", 4)
+	verifyIssue("待处理", "open", 6)
+	patch(root, "进行中", 5, "", 409)
+	deliver("done", "closed", "closed", 5)
+	verifyIssue("已完成", "closed", 7)
+	patch(root, "进行中", 7, "", 200)
+	deliver("concurrent", "closed", "closed", 6)
+	verifyIssue("进行中", "closed", 9)
+	syncPath := fmt.Sprintf("%s/tasks/%d/issue-sync", other, root.ID)
+	const reopen = `{"expectedVersion":9,"confirmState":"open"}`
+	call("POST", syncPath, reopen, 403)
+	test.Setenv("TRACEPLAN_GITHUB_ISSUES_TOKEN", "test-only")
+	fake := &fakeIssues{t: test, state: "closed", sec: 7}
+	original := router
+	router = routesWithTransport(tx, fake)
+	session = alice
+	call("POST", syncPath, reopen, 403)
+	session = bob
+	call("POST", syncPath, reopen, 409)
+	call("POST", syncPath, `{"expectedVersion":9,"confirmState":"refresh"}`, 200)
+	verifyIssue("进行中", "closed", 10)
+	call("POST", syncPath, `{"expectedVersion":10,"confirmState":"open"}`, 200)
+	call("POST", syncPath, `{"expectedVersion":10,"confirmState":"open"}`, 409)
+	verifyIssue("进行中", "open", 11)
+	if fake.writes != 1 {
+		test.Fatal("重复写入 GitHub")
+	}
+	router = original
+	patch(root, "已完成", 11, `,"issueUrl":""`, 200)
+	deliver("removed", "reopened", "open", 7)
+	verifyIssue("已完成", "", 12)
+	call("POST", other+"/tasks", `{"code":"REQ-001","expectedSourceVersion":1,"title":"旧版任务","status":"待处理","priority":"中"}`, 409)
+	call("POST", other+"/tasks", `{"code":"REQ-001","expectedSourceVersion":2,"title":"新版任务","status":"待处理","priority":"中"}`, 201)
 	notes := `{"version":0,"goal":"内部代号","rule":"保密","test":"保密","notes":"私人备注"}`
 	call("PUT", private, notes, 200)
 	call("PUT", private, notes, 409)

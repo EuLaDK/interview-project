@@ -22,13 +22,58 @@ func Cards(db *gorm.DB) (map[string]project.Card, error) {
 	return cards, nil
 }
 
+// 交付进度随任务和验收变化，独立于审批生效的正文快照。仅供当前版本的读接口使用。
+func Delivery(db *gorm.DB, cards map[string]project.Card) error {
+	var rows []struct {
+		Code            string
+		Version, Passed int
+		Started         bool
+	}
+	err := db.Raw(`WITH latest AS (
+ SELECT DISTINCT ON (e.requirement_id,e.criterion) e.requirement_id,e.kind
+ FROM app.requirements r JOIN app.acceptance_events e ON e.requirement_id=r.id AND e.version=r.version
+ WHERE r.project_id=? AND e.criterion>=0 AND e.criterion<jsonb_array_length(r.acceptance_criteria)
+ ORDER BY e.requirement_id,e.criterion,e.id DESC
+ ), started AS (
+ SELECT DISTINCT project_id,code,source_version FROM app.tasks WHERE project_id=? AND status<>'待处理'
+ )
+ SELECT r.code,r.version,count(*) FILTER(WHERE l.kind='PASS') AS passed,
+ (count(l.kind)>0 OR s.code IS NOT NULL) AS started
+ FROM app.requirements r LEFT JOIN latest l ON l.requirement_id=r.id
+ LEFT JOIN started s ON s.project_id=r.project_id AND s.code=r.code AND s.source_version=r.version
+ WHERE r.project_id=? AND r.status='CONFIRMED' GROUP BY r.id,s.code`, project.Current(db), project.Current(db), project.Current(db)).Scan(&rows).Error
+	if err != nil {
+		return err
+	}
+	for _, row := range rows {
+		card := cards[row.Code]
+		if card.Version != row.Version {
+			continue
+		}
+		card.Delivery = "CONFIRMED"
+		card.Passed = row.Passed
+		if row.Started {
+			card.Delivery = "IN_PROGRESS"
+		}
+		if row.Passed > 0 && row.Passed == len(card.Criteria) {
+			card.Delivery = "COMPLETED"
+		}
+		cards[row.Code] = card
+	}
+	return nil
+}
+
+func (version RequirementVersion) card() project.Card {
+	snapshot := version.Snapshot
+	return project.Card{ID: snapshot.Code, Version: int(version.Version), Status: snapshot.Status, Title: snapshot.Title, Description: snapshot.Description, Criteria: snapshot.AcceptanceCriteria}
+}
+
 func History(db *gorm.DB) ([]project.Card, error) {
 	var versions []RequirementVersion
 	err := db.Table("app.requirement_versions AS revisions").Select("revisions.*").Joins("JOIN app.requirements AS current ON revisions.requirement_id = current.id").Where("current.project_id = ? AND revisions.version < current.version", project.Current(db)).Order("revisions.version DESC").Find(&versions).Error
 	history := []project.Card{}
 	for _, version := range versions {
-		snapshot := version.Snapshot
-		history = append(history, project.Card{ID: snapshot.Code, Version: int(version.Version), Status: snapshot.Status, Title: snapshot.Title, Description: snapshot.Description, Criteria: snapshot.AcceptanceCriteria})
+		history = append(history, version.card())
 	}
 	return history, err
 }

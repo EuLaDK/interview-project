@@ -9,6 +9,7 @@ import {
 } from "lucide-react";
 import Link from "next/link";
 import { useProject } from "@/components/layout/ProjectLayout";
+import Interview from "@/features/requirements/Interview";
 
 export default function Overview() {
   const { base, project } = useProject();
@@ -17,6 +18,12 @@ export default function Overview() {
     ["QUEUED", "RUNNING", "WAITING", "READY"].includes(report.status),
   );
   const applied = reports.filter((report) => report.status === "APPLIED");
+  const published = Object.values(requirements).filter(
+    (card) => card.status === "CONFIRMED",
+  );
+  const unfinished = published.filter((card) => card.delivery !== "COMPLETED");
+  const waiting = pending.filter((report) => report.status === "WAITING");
+  const ready = pending.filter((report) => report.status === "READY");
   const focus = pending.at(-1) || reports.at(-1);
   const current = focus
     ? requirements[focus.requirementId]
@@ -59,13 +66,19 @@ export default function Overview() {
   const metrics = [
     ["全部需求", Object.keys(requirements).length, "/requirements"],
     ["未完成任务", tasks.length - finished, "/tasks"],
-    ["待处理提案", pending.length, analysis],
+    ["待处理提案", pending.length, pending.length ? "#pending" : analysis],
     ["已发布决策", applied.length, "/decisions"],
   ] as const;
   return (
     <>
       <div className="row">
         <h1>项目概览</h1>
+        {project.role !== "Viewer" && (
+          <>
+            <Interview key={base + project.email} />
+            <Link href={base + "/documents?import=1"}>导入文档</Link>
+          </>
+        )}
         {project.role !== "Viewer" && (
           <Link href={base + "/requirements/new"} className="push primary">
             <Plus size={17} />
@@ -75,7 +88,7 @@ export default function Overview() {
       </div>
       <div className="metrics">
         {metrics.map(([title, count, path]) => (
-          <Link key={title} href={base + path}>
+          <Link key={title} href={path.startsWith("#") ? path : base + path}>
             {title}
             <strong>{count}</strong>
           </Link>
@@ -85,8 +98,10 @@ export default function Overview() {
         <small>
           TracePlan Web ·{" "}
           {tasks.length
-            ? progress === 100
-              ? "开发完成"
+            ? finished === tasks.length
+              ? unfinished.length
+                ? "任务已完成，仍有需求待验收"
+                : "任务已完成"
               : "进行中"
             : "需求规划"}
         </small>
@@ -101,9 +116,37 @@ export default function Overview() {
           max={100}
           value={progress}
         />
+        {published.length > 0 && (
+          <p>
+            已验收 {published.length - unfinished.length} / {published.length}{" "}
+            条正式需求
+          </p>
+        )}
       </section>
       <div className="columns overview">
         <div className="stack">
+          {unfinished.length > 0 && (
+            <section aria-label="待验收需求">
+              <h2>待验收需求 · {unfinished.length}</h2>
+              {unfinished.map((card) => (
+                <Link
+                  key={card.id}
+                  href={
+                    card.acceptanceCriteria.length
+                      ? `${base}/acceptance?source=${card.id}/${card.version}`
+                      : `${base}/requirements/${card.id}`
+                  }
+                >
+                  {card.id} · {card.title} v{card.version}
+                  <small className="push">
+                    {card.acceptanceCriteria.length
+                      ? `${card.passed ?? 0}/${card.acceptanceCriteria.length} 项通过`
+                      : "暂无验收标准"}
+                  </small>
+                </Link>
+              ))}
+            </section>
+          )}
           {iterations.size > 0 && (
             <section>
               <h2>迭代进度</h2>
@@ -140,9 +183,15 @@ export default function Overview() {
           </section>
           <section>
             <h2>项目文档</h2>
+            {project.documents.slice(0, 4).map((doc) => (
+              <Link key={doc.id} href={`${base}/documents?id=${doc.id}`}>
+                <FileText size={18} />
+                {doc.title} · v{doc.version}
+              </Link>
+            ))}
             <Link href={base + "/documents"}>
               <FileText size={18} />
-              产品需求文档 · {Object.keys(requirements).length} 条需求
+              查看全部可见文档 · {project.documents.length} 篇
             </Link>
             <Link href={base + "/graph"}>
               <GitCompareArrows size={18} />
@@ -151,6 +200,28 @@ export default function Overview() {
           </section>
         </div>
         <div className="stack">
+          {pending.length > 0 && (
+            <section id="pending" aria-label="待处理提案">
+              <h2>
+                待核实 {waiting.length} · 待审批 {ready.length} · 分析中{" "}
+                {pending.length - waiting.length - ready.length}
+              </h2>
+              {pending.map((report) => (
+                <Link key={report.id} href={`${base}/analyses/${report.id}`}>
+                  {report.id} ·{" "}
+                  {requirements[report.requirementId]?.title ??
+                    report.requirementId}
+                  <small className="push">
+                    {statusLabels[report.status]}
+                    {report.groups.map(
+                      (group) =>
+                        ` · ${group.id} ${group.blockedBy.length ? group.blockedBy.length + " 项待答" : group.changes.length + " 条变更"}`,
+                    )}
+                  </small>
+                </Link>
+              ))}
+            </section>
+          )}
           <section>
             <h2 className="row">
               <Sparkles size={18} />

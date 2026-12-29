@@ -6,6 +6,7 @@ import { useState } from "react";
 import { useProject } from "@/components/layout/ProjectLayout";
 import Interview from "./Interview";
 import KnowledgeSearch from "./KnowledgeSearch";
+import { deliveryLabel } from "./types";
 
 export default function RequirementList() {
   const { base, project } = useProject();
@@ -21,15 +22,11 @@ export default function RequirementList() {
         ),
       ),
   );
-  const status = (id: string) =>
-    pending.has(id)
-      ? "变更中"
-      : project.requirements[id]?.status === "DRAFT"
-        ? "草稿"
-        : "已确认";
   const cards = Object.values(project.requirements).filter(
     (card) =>
-      (filter === "全部需求" || filter === status(card.id)) &&
+      (filter === "全部需求" ||
+        filter === deliveryLabel(card) ||
+        (filter === "变更中" && pending.has(card.id))) &&
       `${card.id} ${card.title} ${card.description}`
         .toLowerCase()
         .includes(query.toLowerCase()),
@@ -57,16 +54,18 @@ export default function RequirementList() {
       </div>
       {searching && <KnowledgeSearch key={base + project.email} />}
       <div className="filters">
-        {["全部需求", "变更中", "草稿", "已确认"].map((label) => (
-          <button
-            type="button"
-            key={label}
-            aria-pressed={filter === label}
-            onClick={() => setFilter(label)}
-          >
-            {label}
-          </button>
-        ))}
+        {["全部需求", "变更中", "草稿", "已确认", "开发中", "已完成"].map(
+          (label) => (
+            <button
+              type="button"
+              key={label}
+              aria-pressed={filter === label}
+              onClick={() => setFilter(label)}
+            >
+              {label}
+            </button>
+          ),
+        )}
       </div>
       <label className="row">
         <Search size={18} />
@@ -84,7 +83,13 @@ export default function RequirementList() {
             <code>{card.id}</code>
             <b>{card.title}</b>
             <span>v{card.version}</span>
-            <small className="push">{status(card.id)}</small>
+            <small className="push">
+              {deliveryLabel(card)}
+              {card.delivery &&
+                card.acceptanceCriteria.length > 0 &&
+                ` · 验收 ${card.passed ?? 0}/${card.acceptanceCriteria.length}`}
+              {pending.has(card.id) && " · 变更中"}
+            </small>
             <ChevronRight size={16} />
           </Link>
         ))}

@@ -13,7 +13,8 @@ export default function AcceptanceBoard() {
   const { base, project } = useProject();
   const [events, setEvents] = useState<AcceptanceEvent[]>();
   const query = useSearchParams();
-  const [selected, setSelected] = useState(query.get("source") ?? "");
+  const source = query.get("source");
+  const [selected, setSelected] = useState(source);
   const [error, setError] = useState("");
   const load = useCallback(async () => {
     try {
@@ -32,7 +33,28 @@ export default function AcceptanceBoard() {
     ...project.history,
   ].filter((item) => item.status === "CONFIRMED");
   const card =
-    cards.find((item) => `${item.id}/${item.version}` === selected) || cards[0];
+    selected === null
+      ? cards[0]
+      : cards.find((item) => `${item.id}/${item.version}` === selected);
+  const ready = !!events;
+  useEffect(() => {
+    if (!ready || source !== selected) return;
+    const hash = window.location.hash.slice(1);
+    if (!/^(evidence|criterion)-\d+$/.test(hash)) return;
+    const target = document.getElementById(hash);
+    target?.focus({ preventScroll: true });
+    target?.scrollIntoView({ block: "center" });
+  }, [ready, source, selected]);
+  if (!card && selected !== null)
+    return (
+      <section>
+        <h1>交付验收</h1>
+        <p role="alert">该需求版本不存在或不可见。</p>
+        <Link href={`${base}/acceptance`} onClick={() => setSelected(null)}>
+          查看可验收需求
+        </Link>
+      </section>
+    );
   if (!card)
     return (
       <section>
@@ -99,12 +121,16 @@ export default function AcceptanceBoard() {
               rows.length > 0 &&
               ` · ${rows.filter((items) => result(items) === "验收通过").length}/${rows.length} 项通过`}
           </h2>
-          <p>代码、测试和 CI 记录由成员手动填写。项目负责人核对后给出结论。</p>
+          <p>
+            成员可手动补充证据。已接入的 GitHub 检查和合并记录按 PR
+            关联，最终结论由项目负责人确认。
+          </p>
           {!historical && events && rows.length > 0 && (
             <EvidenceSummary
               key={`${card.id}/${card.version}/${lastId}`}
               card={card}
               lastId={lastId}
+              rows={rows}
               reload={load}
             />
           )}

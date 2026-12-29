@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"os/exec"
+	"regexp"
 	"sync"
 	"testing"
 	"traceplan/api/internal/analysis"
@@ -28,9 +29,17 @@ func TestBrowser(t *testing.T) {
 	router := routes(tx)
 	// 浏览器会并行加载多个接口，测试事务只有一条数据库连接。
 	var txMu sync.Mutex
+	// 仅测试服务器提供此入口，向同一回滚事务的 GitHub 路由投递本地签名样本。
+	sample := regexp.MustCompile(`^/test/merge/(P-[0-9]+)$`)
 	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
 		txMu.Lock()
 		defer txMu.Unlock()
+		if match := sample.FindStringSubmatch(request.URL.Path); match != nil && request.Method == "POST" {
+			checkDelivery(t, tx, match[1], 17)(39, "utf8-export", "c", "success")
+			mergeDelivery(t, tx, match[1])("browser-merge", 42, 17, true, 204)
+			writer.WriteHeader(http.StatusNoContent)
+			return
+		}
 		router.ServeHTTP(writer, request)
 		// 演示库已有负责人时，只给本次注册的测试账号临时授予管理员权限。
 		if request.URL.Path == "/api/v1/auth/register" && request.Method == "POST" {

@@ -31,6 +31,15 @@ export default function CriterionReview({
   const [note, setNote] = useState("");
   const status = result(events);
   const groups = summarize(events);
+  const missingEvidence =
+    kind === "PASS" &&
+    !groups.some((group) =>
+      group.entries.some(
+        (entry) =>
+          entry.kind !== "CI" &&
+          (!entry.outcome || entry.outcome === "SUCCESS"),
+      ),
+    );
   const evidence = !["RETURN", "PASS"].includes(kind);
   return (
     <article id={`criterion-${index}`}>
@@ -57,7 +66,9 @@ export default function CriterionReview({
                 {group.entries
                   .map(
                     (entry) =>
-                      evidenceLabels[entry.kind] +
+                      (entry.checkKey
+                        ? entry.note
+                        : evidenceLabels[entry.kind]) +
                       (entry.outcome ? " · " + outcomes[entry.outcome] : ""),
                   )
                   .join(" / ")}
@@ -67,10 +78,16 @@ export default function CriterionReview({
         </section>
       )}
       {events.map((item) => (
-        <div key={item.id}>
+        <div
+          key={item.id}
+          id={`evidence-${item.id}`}
+          tabIndex={-1}
+          className="evidence-entry"
+        >
           <b>{evidenceLabels[item.kind]}</b> · {item.author} ·{" "}
           {new Date(item.createdAt).toLocaleString()}
           {item.outcome && ` · ${outcomes[item.outcome]}`}
+          {item.checkKey && <small> · 签名检查</small>}
           {item.pullUrl && (
             <a href={item.pullUrl} target="_blank" rel="noreferrer">
               {" "}
@@ -121,8 +138,9 @@ export default function CriterionReview({
               {Object.entries(evidenceLabels)
                 .filter(
                   ([key]) =>
-                    project.role === "Owner" ||
-                    !["PASS", "RETURN"].includes(key),
+                    key !== "MERGE" &&
+                    (project.role === "Owner" ||
+                      !["PASS", "RETURN"].includes(key)),
                 )
                 .map(([key, label]) => (
                   <option key={key} value={key}>
@@ -171,7 +189,17 @@ export default function CriterionReview({
               同步创建整改任务
             </label>
           )}
-          <button type="submit" disabled={busy} className="primary">
+          {missingEvidence && (
+            <p role="alert">
+              本轮缺少可供验收的证据。请补充代码依据、测试或人工验证。仅有 CI
+              成功不能证明业务标准已覆盖。
+            </p>
+          )}
+          <button
+            type="submit"
+            disabled={busy || missingEvidence}
+            className="primary"
+          >
             保存记录
           </button>
         </form>

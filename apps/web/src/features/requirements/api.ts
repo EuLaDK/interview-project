@@ -1,8 +1,12 @@
 import { request } from "@/lib/api/client";
 import type { Card } from "./types";
 
-export const getRequirement = (id: string) =>
-  request<Card>("/requirements/" + encodeURIComponent(id));
+export const getRequirement = (id: string, version: string | null = null) =>
+  request<Card>(
+    "/requirements/" +
+      encodeURIComponent(id) +
+      (version === null ? "" : "?version=" + encodeURIComponent(version)),
+  );
 
 export function saveDraft(card: Card) {
   const { id, title, description, version, acceptanceCriteria } = card;

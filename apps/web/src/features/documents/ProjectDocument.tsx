@@ -9,6 +9,7 @@ import { documentContent } from "./content";
 import DocumentComments from "./DocumentComments";
 import DocumentEditor from "./DocumentEditor";
 import DocumentHistory from "./DocumentHistory";
+import DocumentImport from "./DocumentImport";
 
 const scopes = {
   PROJECT: "项目全员",
@@ -26,6 +27,7 @@ export default function ProjectDocument() {
       requestedId={Number(query.get("id"))}
       requestedVersion={Number(query.get("version"))}
       snapshot={query.get("snapshot") === "1"}
+      importing={query.get("import") === "1"}
     />
   );
 }
@@ -34,10 +36,12 @@ function DocumentPage({
   requestedId,
   requestedVersion,
   snapshot,
+  importing,
 }: {
   requestedId: number;
   requestedVersion: number;
   snapshot: boolean;
+  importing: boolean;
 }) {
   const { project, run, busy } = useProject();
   const [selected, setSelected] = useState(requestedId);
@@ -223,6 +227,7 @@ function DocumentPage({
           </button>
         )}
       </div>
+      {editable && <DocumentImport expanded={importing} onImport={setDraft} />}
       <div className="columns">
         <section>
           <h2>团队文档</h2>

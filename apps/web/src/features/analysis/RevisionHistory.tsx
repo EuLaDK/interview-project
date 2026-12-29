@@ -22,12 +22,15 @@ type History = {
   to: number;
   items: Revision[];
   incomplete: boolean;
+  nextBefore: number;
 };
 
 export default function RevisionHistory({ report }: { report: Report }) {
   const { base, project } = useProject();
   const [history, setHistory] = useState<History>();
   const [error, setError] = useState("");
+  const [loading, setLoading] = useState(false);
+  const [pageError, setPageError] = useState("");
   useEffect(() => {
     let active = true;
     request<History>(`/analyses/${report.id}/revisions`)
@@ -114,8 +117,38 @@ export default function RevisionHistory({ report }: { report: Report }) {
           )}
         </div>
       ))}
-      {history.incomplete && (
-        <p>仅展示最近 50 条已记录的修订。启用日志前的历史无法还原。</p>
+      {pageError && <p role="alert">{pageError}</p>}
+      {history.nextBefore > 0 ? (
+        <button
+          type="button"
+          disabled={loading}
+          onClick={async () => {
+            setLoading(true);
+            setPageError("");
+            try {
+              const page = await request<History>(
+                `/analyses/${report.id}/revisions?before=${history.nextBefore}`,
+              );
+              const items = [...history.items, ...page.items];
+              setHistory({
+                ...history,
+                items,
+                nextBefore: page.nextBefore,
+                incomplete: items.length < history.to - history.from,
+              });
+            } catch (error) {
+              setPageError(
+                error instanceof Error ? error.message : "读取修订失败，请重试",
+              );
+            } finally {
+              setLoading(false);
+            }
+          }}
+        >
+          {loading ? "正在读取…" : "加载更早的修订"}
+        </button>
+      ) : (
+        history.incomplete && <p>部分修订没有日志，无法还原完整历史。</p>
       )}
     </article>
   );

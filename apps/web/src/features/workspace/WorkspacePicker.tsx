@@ -70,10 +70,13 @@ export default function WorkspacePicker({
             <form
               onSubmit={async (event) => {
                 event.preventDefault();
-                const name = new FormData(event.currentTarget).get("name");
+                const data = new FormData(event.currentTarget);
                 setBusy(true);
                 try {
-                  const created = await request<Summary>("/projects", { name });
+                  const created = await request<Summary>("/projects", {
+                    name: data.get("name"),
+                    idea: data.get("idea"),
+                  });
                   window.location.assign(address(created));
                 } catch (error) {
                   setError((error as Error).message);
@@ -90,7 +93,17 @@ export default function WorkspacePicker({
                   placeholder="例如：团队知识库"
                 />
               </label>
-              <small>创建在个人空间中。只有你和你添加的成员可以访问。</small>
+              <label>
+                项目想法（可选）
+                <textarea
+                  name="idea"
+                  maxLength={160}
+                  placeholder="谁想完成什么事？"
+                />
+              </label>
+              <small>
+                想法保存在你的私人访谈里，可在项目概览继续补充。项目创建在个人空间中。
+              </small>
               <button className="primary" disabled={busy}>
                 创建私有项目
               </button>

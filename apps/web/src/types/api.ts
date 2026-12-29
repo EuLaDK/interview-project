@@ -1,11 +1,23 @@
 import type { Card } from "@/features/requirements/types";
 
 export type Report = {
+  submittedBy?: string;
+  submittedAt?: string;
   previousReport?: string;
   reusedSources: number;
   checkedSources: number;
   baseVersion: number;
   knowledgeRevision: number;
+  checkedRevision?: number;
+  revalidations?: {
+    at: string;
+    by: string;
+    from: number;
+    to: number;
+    checked: number;
+    reused: number;
+    version: number;
+  }[];
   requirementId: string;
   id: string;
   version: number;
@@ -36,6 +48,9 @@ export type Report = {
     reviewer?: string;
   }[];
   groups: {
+    id: string;
+    status: string;
+    blockedBy: string[];
     version: number;
     changes: {
       resourceId: string;
@@ -47,6 +62,8 @@ export type Report = {
 };
 
 export type Task = {
+  issueUrl?: string;
+  issueState?: "open" | "closed" | "";
   iteration: string;
   targetRelease: string;
   dependsOn: number[];
@@ -86,4 +103,5 @@ export type Project = {
   history: Card[];
   tasks: Task[];
   members: string[];
+  decisionCodes: string[];
 };

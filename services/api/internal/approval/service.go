@@ -27,7 +27,7 @@ func Decide(tx *gorm.DB, id, key string, version int, userID, reason string) (js
 	if err := tx.Raw("SELECT m.role,u.email FROM app.project_members m JOIN app.users u ON u.id=m.user_id WHERE m.project_id=? AND m.user_id=? FOR SHARE OF m", project.Current(tx), userID).Scan(&actor).Error; err != nil {
 		return nil, err
 	}
-	if !permission.CanApprove(actor.Role) {
+	if actor.Role == "" {
 		return nil, ErrPermission
 	}
 	var previous struct {
@@ -42,10 +42,17 @@ func Decide(tx *gorm.DB, id, key string, version int, userID, reason string) (js
 		return nil, result.Error
 	}
 	if result.RowsAffected > 0 {
+		// 角色降级后仅可重读本人留下的回执。旧版无操作人信息的回执不放宽权限。
+		if !permission.CanApprove(actor.Role) && previous.Actor != userID {
+			return nil, ErrPermission
+		}
 		if previous.Report != id || version != previous.GroupVersion || previous.Reason != reason || (previous.Actor != "" && previous.Actor != userID) {
 			return nil, ErrKey
 		}
 		return json.RawMessage(previous.Receipt), nil
+	}
+	if !permission.CanApprove(actor.Role) {
+		return nil, ErrPermission
 	}
 	report, err := analysis.Find(tx, id, true)
 	if err != nil {
@@ -55,7 +62,7 @@ func Decide(tx *gorm.DB, id, key string, version int, userID, reason string) (js
 		return nil, ErrBlocked
 	}
 	group := &report.Groups[0]
-	if group.Status == "STALE" || group.Version != version || report.KnowledgeRevision != revision {
+	if group.Status == "STALE" || group.Version != version || max(report.KnowledgeRevision, report.CheckedRevision) != revision {
 		return nil, requirement.ErrConflict
 	}
 	// 退回只归档决定与原始差异。保留原报告，重新送审时从当前需求创建另一份报告。
@@ -74,18 +81,12 @@ func Decide(tx *gorm.DB, id, key string, version int, userID, reason string) (js
 		return nil, err
 	}
 	versions := map[string]int{}
-	for _, finding := range report.Findings {
-		source := cards[finding.Source]
-		if source.Version != finding.Version || source.Description != finding.Quote {
-			return nil, requirement.ErrConflict
-		}
+	if !analysis.InputsCurrent(report, cards) {
+		return nil, requirement.ErrConflict
 	}
 	// 只信任服务端存下的差异。任何一项已变更，整个事务回滚，前面写入的快照也会撤销。
 	for _, change := range group.Changes {
 		card := cards[change.ID]
-		if card.Version != change.Base || card.Description != change.Before {
-			return nil, requirement.ErrConflict
-		}
 		card.Description = change.After
 		card.Version++
 		if err := requirement.Publish(tx, card); err != nil {

@@ -2,6 +2,7 @@ package analysis
 
 import (
 	"encoding/json"
+	"strconv"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -40,16 +41,29 @@ func revisionHistory(db *gorm.DB) gin.HandlerFunc {
 			return
 		}
 		// 先固定上限，查询期间发生的新发布留到下次刷新，避免日志比显示的版本号更新。
+		if values, ok := ctx.GetQueryArray("before"); ok {
+			before, err := strconv.ParseInt(values[0], 10, 64)
+			if err != nil || len(values) != 1 || before <= bounds.Start || before > bounds.End {
+				httpapi.Fail(ctx, 400, "INVALID", "请指定本次分析之后的修订号")
+				return
+			}
+			bounds.End = before - 1
+		}
 		items := []revisionEvent{}
 		err := conn.Raw(`SELECT c.revision,c.action,c.created_at,'A-'||c.analysis_id::text AS report,
           a.receipt->'appliedVersions' AS versions,r.kind,r.source,r.source_version,r.target,r.target_version
           FROM app.knowledge_changes c
           LEFT JOIN app.approvals a ON a.project_id=c.project_id AND a.analysis_id=c.analysis_id
           LEFT JOIN app.relations r ON r.project_id=c.project_id AND r.id=c.relation_id
-          WHERE c.project_id=? AND c.revision>? AND c.revision<=? ORDER BY c.revision DESC LIMIT 50`,
+          WHERE c.project_id=? AND c.revision>? AND c.revision<=? ORDER BY c.revision DESC LIMIT 51`,
 			pid, bounds.Start, bounds.End).Scan(&items).Error
 		if !httpapi.DatabaseError(ctx, err) {
-			ctx.JSON(200, gin.H{"from": bounds.Start, "to": bounds.End, "items": items, "incomplete": int64(len(items)) < bounds.End-bounds.Start})
+			var next int64
+			if len(items) > 50 {
+				items = items[:50]
+				next = items[49].Revision
+			}
+			ctx.JSON(200, gin.H{"from": bounds.Start, "to": bounds.End, "items": items, "nextBefore": next, "incomplete": int64(len(items)) < bounds.End-bounds.Start})
 		}
 	}
 }

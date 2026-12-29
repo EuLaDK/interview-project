@@ -2,6 +2,14 @@
   margin-top: 16px;
   overflow-wrap: anywhere;
 }
+.comment-event {
+  margin: 10px 0 10px 14px;
+  border-left: 2px solid var(--line);
+  padding-left: 12px;
+}
+.document-comments article textarea {
+  min-height: 58px;
+}
 .document-comments blockquote,
 .document-comments article p {
   white-space: pre-wrap;
@@ -10,24 +18,6 @@
   border-left: 3px solid var(--green);
   margin: 8px 0;
   padding: 6px 12px;
-}
-.revision-change {
-  max-height: 320px;
-  overflow: auto;
-  white-space: pre-wrap;
-}
-.revision-change del,
-.revision-change ins {
-  display: inline;
-  padding: 0 2px;
-}
-.revision-change del {
-  background: #fde8e6;
-  color: #963c36;
-}
-.revision-change ins {
-  background: #dff3e6;
-  color: #155942;
 }
 .selection-menu {
   display: flex;
@@ -105,4 +95,18 @@
   padding: 12px;
   border: 1px solid var(--line);
   border-radius: 10px;
+}
+
+.import-preview {
+  max-height: 42vh;
+  overflow: auto;
+  margin-block: 1rem;
+}
+.import-preview label {
+  display: grid;
+  grid-template-columns: auto 6rem minmax(0, 1fr);
+  align-items: start;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  padding: 0.65rem;
 }

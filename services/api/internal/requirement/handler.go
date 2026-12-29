@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
+	"strconv"
 	"traceplan/api/internal/platform/httpapi"
 	"traceplan/api/internal/project"
 )
@@ -16,7 +17,34 @@ func Register(api *gin.RouterGroup, db *gorm.DB) {
 	registerIndexStatus(api, db)
 	handle := func(ctx *gin.Context) {
 		conn := db.WithContext(ctx.Request.Context())
+		if ctx.Request.Method == "GET" && ctx.Request.URL.Query().Has("version") {
+			values := ctx.QueryArray("version")
+			version, err := strconv.ParseInt(ctx.Query("version"), 10, 64)
+			if err != nil || version < 1 || len(values) != 1 {
+				httpapi.Fail(ctx, 400, "INVALID", "请指定一个有效的需求版本")
+				return
+			}
+			// 通过当前需求和成员资格定位快照。历史版本缺失时不能回退到当前正文。
+			var record RequirementVersion
+			result := conn.Raw(`SELECT v.* FROM app.requirement_versions v
+                JOIN app.requirements r ON r.id=v.requirement_id
+                JOIN app.project_members m ON m.project_id=r.project_id
+                WHERE r.project_id=? AND m.user_id=? AND r.code=? AND v.version=? AND v.version<=r.version`,
+				project.Current(conn), ctx.GetString("userID"), ctx.Param("id"), version).Scan(&record)
+			if httpapi.DatabaseError(ctx, result.Error) {
+				return
+			}
+			if result.RowsAffected != 1 {
+				httpapi.Fail(ctx, 404, "NOT_FOUND", "找不到该修订版")
+				return
+			}
+			ctx.JSON(200, record.card())
+			return
+		}
 		cards, err := Cards(conn)
+		if err == nil && ctx.Request.Method == "GET" {
+			err = Delivery(conn, cards)
+		}
 		if httpapi.DatabaseError(ctx, err) {
 			return
 		}
@@ -47,7 +75,7 @@ func Register(api *gin.RouterGroup, db *gorm.DB) {
 				return err
 			}
 			return tx.Exec(`UPDATE app.analyses SET report=jsonb_set(jsonb_set(report,'{status}','"STALE"'),'{groups,0,status}','"STALE"')
-              WHERE project_id=? AND report->>'requirementId'=? AND report->>'status'='READY'`, project.Current(tx), id).Error
+              WHERE project_id=? AND report->>'requirementId'=? AND report->>'status' IN ('READY','WAITING')`, project.Current(tx), id).Error
 		})
 		if errors.Is(err, ErrConflict) {
 			httpapi.Conflict(ctx, card.Version)

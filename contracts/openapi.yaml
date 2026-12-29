@@ -18,10 +18,54 @@ tags:
 security:
   - userToken: []
 paths:
+  /projects:
+    get:
+      operationId: listProjects
+      responses:
+        '200': {description: 仅列出当前成员可见的项目}
+    post:
+      operationId: createProject
+      summary: 在个人空间创建项目，选填的想法仅写入创建者的私人访谈
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name]
+              properties:
+                name: {type: string, minLength: 1, maxLength: 80}
+                idea: {type: string, maxLength: 160}
+      responses:
+        '201': {description: 项目编号、名称、空间与角色}
+        '400': {description: 项目名或想法无效}
+        '409': {description: 未找到个人空间}
+  /github/webhook:
+    post:
+      operationId: receiveGitHubEvent
+      summary: 验证 GitHub 签名，记录关联 PR 的合并与检查结果
+      description: issues 处理 opened、closed、reopened，按更新时间同步已绑定的任务。pull_request 只处理已合并的关闭事件。check_run 只处理已完成且包含绑定仓库 PR 的检查。CI 成功不能替代验收结论。
+      security:
+        - githubSignature: []
+      parameters:
+        - { in: header, name: X-GitHub-Delivery, required: true, schema: { type: string, maxLength: 128 } }
+        - { in: header, name: X-GitHub-Event, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, description: GitHub 原始 JSON 事件 }
+      responses:
+        '204': { description: 已处理、重复或无需操作 }
+        '400': { description: 投递编号或载荷无效 }
+        '401': { description: 签名缺失或不匹配 }
+        '403': { description: 仓库编号或名称不匹配 }
+        '404': { description: 未启用或绑定项目不存在 }
+        '413': { description: 载荷超过 25 MiB }
   /inbox:
     get:
       operationId: listInbox
-      summary: 本人任务、待决策、待审批和每个 PR 最新失败的 CI
+      summary: 本人任务、待决策、待审批、CI 失败和负责人合并待验收
       responses:
         '200':
           description: 仅返回当前仍然可读的跨项目待办
@@ -32,7 +76,7 @@ paths:
                 items:
                   type: object
                   properties:
-                    kind: { enum: [TASK, WAITING, READY, CI] }
+                    kind: { enum: [TASK, WAITING, READY, CI, MERGE] }
                     workspace: { type: string }
                     project: { type: string }
                     id: { type: string }
@@ -47,8 +91,11 @@ paths:
       - { in: path, name: report, required: true, schema: { type: string } }
     get:
       operationId: listAnalysisRevisions
-      summary: 查看报告读取的知识版本之后的最近 50 次项目修订
+      summary: 按修订号倒序查看报告读取资料之后的项目修订
+      parameters:
+        - { in: query, name: before, schema: { type: integer, minimum: 1 }, description: 只返回该修订号之前的记录 }
       responses:
+        '400': { $ref: '#/components/responses/Invalid' }
         '200':
           description: 按修订号倒序，日志未覆盖整个区间时 incomplete 为真
           content:
@@ -60,6 +107,7 @@ paths:
                   from: { type: integer }
                   to: { type: integer }
                   incomplete: { type: boolean }
+                  nextBefore: { type: integer, description: 下一页的 before 参数，0 表示已到末页 }
                   items:
                     type: array
                     maxItems: 50
@@ -78,6 +126,26 @@ paths:
                         target: { type: string }
                         targetVersion: { type: integer }
         '404': { description: 报告不存在或无权读取 }
+  /projects/{projectId}/analyses/{report}/revalidate:
+    parameters:
+      - $ref: '#/components/parameters/ProjectId'
+      - { in: path, name: report, required: true, schema: { type: string } }
+    post:
+      operationId: revalidateAnalysis
+      summary: 增量核对失效报告，输入及结论未变且没有旧答复时恢复并递增版本
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [expectedVersion]
+              properties:
+                expectedVersion: { type: integer, minimum: 1 }
+      responses:
+        '200': {description: 已恢复待答或待批状态，须重新读取版本}
+        '409': {description: 存在后继、版本或依据变化，无法恢复}
+        '503': {description: 核对服务不可用，保留失效状态}
   /projects/{projectId}/analyses/{report}/recheck:
     parameters:
       - $ref: '#/components/parameters/ProjectId'
@@ -94,9 +162,10 @@ paths:
               required: [expectedVersion]
               properties:
                 expectedVersion: { type: integer }
+                expectedBaseVersion: { type: integer, minimum: 1, description: 已核对的目标需求版本，省略时仅允许原版本 }
       responses:
         '202': { description: 返回新报告或已存在的复核报告编号 }
-        '409': { description: 目标已改版或原报告不允许复核 }
+        '409': { description: 目标版本与核对版本不符、已有其他版本的复核报告或原报告不允许复核 }
   /projects/{projectId}/conversations:
     parameters:
       - $ref: '#/components/parameters/ProjectId'
@@ -208,7 +277,7 @@ paths:
     get:
       operationId: listAcceptance
       responses:
-        '200': { description: 按事件编号倒序，包含可选的 pullUrl 和 outcome }
+        '200': { description: 按事件编号倒序，包含可选的 pullUrl 和 outcome，MERGE 仅由签名合并事件产生，自动 CI 带 checkKey }
   /projects/{projectId}/requirements/{id}/acceptance/summary:
     parameters:
       - $ref: '#/components/parameters/ProjectId'
@@ -383,8 +452,21 @@ paths:
                 type: array
                 items:
                   type: object
-                  required: [id, author, start, quote, message, createdAt]
+                  required: [id, author, start, quote, message, createdAt, revision, resolved, events]
                   properties:
+                    revision: { type: integer, minimum: 1 }
+                    resolved: { type: boolean }
+                    events:
+                      type: array
+                      items:
+                        type: object
+                        required: [revision, author, action, message, createdAt]
+                        properties:
+                          revision: { type: integer, minimum: 2 }
+                          author: { type: string }
+                          action: { enum: [REPLY, RESOLVE, REOPEN] }
+                          message: { type: string }
+                          createdAt: { type: string, format: date-time }
                     id: { type: integer, format: int64 }
                     author: { type: string }
                     start: { type: integer, minimum: 0 }
@@ -412,6 +494,35 @@ paths:
         '400': { description: 批注或选区无效 }
         '403': { description: 只读成员不能发表批注 }
         '409': { description: 原文、版本或可见性发生变化 }
+  /projects/{projectId}/documents/{id}/comments/{comment}/events:
+    parameters:
+      - $ref: '#/components/parameters/ProjectId'
+      - { in: path, name: id, required: true, schema: { type: integer } }
+      - { in: path, name: comment, required: true, schema: { type: integer } }
+    post:
+      operationId: appendDocumentCommentEvent
+      summary: 回复当前版本的批注、标记已解决或重新打开
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [version, expectedRevision, action]
+              properties:
+                version: { type: integer, minimum: 1, description: 文档版本 }
+                expectedRevision: { type: integer, minimum: 1, description: 批注的当前修订号 }
+                action: { enum: [REPLY, RESOLVE, REOPEN] }
+                message: { type: string, maxLength: 2000, description: 回复时必填，其他操作留空 }
+      responses:
+        '201':
+          description: 返回更新后的批注修订号
+          content:
+            application/json:
+              schema: { type: object, required: [revision], properties: { revision: { type: integer } } }
+        '400': { description: 回复内容或操作无效 }
+        '403': { description: 只读成员不可操作 }
+        '409': { description: 文档、权限或批注已变化，或当前状态不接受此操作 }
   /projects/{projectId}/documents/{id}/versions:
     parameters:
       - $ref: '#/components/parameters/ProjectId'
@@ -673,6 +784,28 @@ paths:
       responses:
         '200': { description: 返回任务编号 id }
         '409': { description: 版本变化或依赖状态冲突 }
+  /projects/{projectId}/tasks/{id}/issue-sync:
+    parameters:
+      - $ref: '#/components/parameters/ProjectId'
+      - { in: path, name: id, required: true, schema: { type: integer } }
+    post:
+      operationId: syncTaskIssue
+      summary: 负责人读取远端状态或确认将任务完成状态同步到已关联的 Issue
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [expectedVersion, confirmState]
+              properties:
+                expectedVersion: { type: integer, minimum: 1 }
+                confirmState: { type: string, enum: [refresh, open, closed] }
+      responses:
+        '200': { description: 返回核实后的 state 并递增任务版本 }
+        '403': { description: 非负责人或未配置授权 }
+        '409': { description: 任务、仓库、远端状态或更新时间与确认时不一致 }
+        '502': { description: GitHub 请求失败或返回数据无法核实 }
   /projects/{projectId}/interview:
     parameters:
       - $ref: '#/components/parameters/ProjectId'
@@ -851,10 +984,13 @@ paths:
     get:
       tags: [第一周]
       operationId: getRequirement
-      summary: 读取当前可见的需求版本
-      description: 正式需求在审批执行前始终返回已发布版本。草稿仅对获授权的调用者可见。
+      summary: 读取当前需求或指定版本快照
+      description: 省略版本时返回当前可见内容。指定版本时只返回对应快照，找不到或已撤权返回 404。
+      parameters:
+        - { in: query, name: version, required: false, schema: { type: integer, minimum: 1 } }
       responses:
         '200': { $ref: '#/components/responses/Requirement' }
+        '400': { $ref: '#/components/responses/Invalid' }
         '401': { $ref: '#/components/responses/Unauthenticated' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/Hidden' }
@@ -1087,6 +1223,11 @@ components:
             properties:
               version: { type: integer, minimum: 1 }
   securitySchemes:
+    githubSignature:
+      type: apiKey
+      in: header
+      name: X-Hub-Signature-256
+      description: 使用仓库 Webhook 密钥和原始请求体计算的 HMAC-SHA256，带 sha256= 前缀
     userToken:
       type: http
       scheme: bearer
@@ -1233,6 +1374,8 @@ components:
             priority: { enum: [高, 中, 低] }
             code: { type: string }
             dueDate: { type: string }
+            expectedSourceVersion: { type: integer, minimum: 1, description: 新建或改绑时选择的来源版本。仅修改状态时省略并保留原始依据 }
+            issueUrl: { type: string, description: 项目内唯一的 GitHub Issue 网址，省略保留，空串解除关联 }
             iteration: { type: string, maxLength: 64 }
             targetRelease: { type: string, maxLength: 64 }
             expectedVersion: { type: integer, description: 修改时必填 }
@@ -1271,6 +1414,8 @@ components:
         id: {type: string}
         version: { $ref: '#/components/schemas/Version' }
         status: {type: string, enum: [DRAFT, CONFIRMED, IN_PROGRESS, COMPLETED, DEPRECATED]}
+        delivery: { type: string, enum: [CONFIRMED, IN_PROGRESS, COMPLETED], description: 当前正式版本的交付进度，历史快照不返回 }
+        passed: { type: integer, minimum: 0, description: 最新记录为负责人签字通过的标准数，省略表示零 }
         title: { $ref: '#/components/schemas/Title' }
         description: { $ref: '#/components/schemas/Text' }
         acceptanceCriteria: { $ref: '#/components/schemas/Criteria' }
@@ -1282,7 +1427,25 @@ components:
       properties:
         id: {type: string}
         version: { $ref: '#/components/schemas/Version' }
-        status: {type: string, enum: [QUEUED, RUNNING, WAITING, READY, FAILED, STALE, APPLIED]}
+        status: {type: string, enum: [QUEUED, RUNNING, WAITING, READY, FAILED, STALE, APPLIED, REJECTED]}
+        knowledgeRevision: {type: integer, minimum: 0}
+        checkedRevision: {type: integer, minimum: 0, description: 已核对到的项目修订号 }
+        revalidations:
+          type: array
+          items:
+            type: object
+            required: [by, at, from, to, checked, reused, version]
+            properties:
+              by: { type: string }
+              at: { type: string, format: date-time }
+              from: { type: integer }
+              to: { type: integer }
+              checked: { type: integer }
+              reused: { type: integer }
+              version: { type: integer }
+        submittedBy: {type: string, description: 当前报告的提交人，旧记录可能缺失}
+        submittedAt: {type: string, format: date-time}
+        previousReport: {type: string, description: 发起复核的原报告编号}
         requirementId: {type: string}
         baseVersion: { $ref: '#/components/schemas/Version' }
         findings:

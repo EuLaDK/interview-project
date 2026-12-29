@@ -1,0 +1,20 @@
+.revision-change {
+  overflow-wrap: anywhere;
+  max-height: 320px;
+  overflow: auto;
+  white-space: pre-wrap;
+}
+.revision-change del,
+.revision-change ins {
+  display: inline;
+  padding: 0 2px;
+}
+.revision-change del {
+  background: #fde8e6;
+  color: #963c36;
+}
+.revision-change ins {
+  background: #dff3e6;
+  color: #155942;
+  text-decoration: underline;
+}

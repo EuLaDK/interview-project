@@ -39,9 +39,11 @@ func Session(db *gorm.DB) gin.HandlerFunc {
 		}
 		route := ctx.FullPath()
 		manageMembers := strings.HasSuffix(route, "/members")
-		decide := strings.HasSuffix(route, "/approve") || strings.HasSuffix(route, "/reject") || strings.HasSuffix(route, "/answers")
-		// 查询词使用 POST 请求体以避开 URL 日志。仅此只读接口允许 Viewer 使用 POST。
-		write := ctx.Request.Method != "GET" && !(ctx.Request.Method == "POST" && route == "/api/v1/projects/:project/search")
+		decide := strings.HasSuffix(route, "/answers")
+		// 审批事务区分读取本人已有回执和首次执行。新审批仍须在持有成员锁时验证管理权限。
+		const group = "/api/v1/projects/:project/analyses/:report/groups/G-1/"
+		receipt := route == group+"approve" || route == group+"reject"
+		write := ctx.Request.Method != "GET" && !(ctx.Request.Method == "POST" && (route == "/api/v1/projects/:project/search" || receipt))
 		if (manageMembers && user.Role != "Owner") || (write && user.Role == "Viewer") || (decide && !permission.CanApprove(user.Role)) {
 			httpapi.Fail(ctx, 403, "FORBIDDEN", "当前角色无权执行此操作")
 			return
